@@ -714,10 +714,35 @@ public enum WindowProbe {
     /// a window on screen does, and it is on no display: the origin is checked
     /// against the union of every screen's frame rather than assumed, because
     /// a second monitor to the left puts real pixels at negative coordinates.
+    /// Whether the window has had the size a probe asked for — once: the
+    /// picture taken later must not undo a resize made since.
+    private static var sized = false
+
     private static func offscreen(say: (String) -> Void) -> NSWindow? {
         guard let window = NSApp.windows.first(where: { $0.contentView != nil }) else { return nil }
         let displays = NSScreen.screens.map(\.frame).reduce(CGRect.null) { $0.union($1) }
         let origin = NSPoint(x: displays.minX - 60_000, y: displays.minY - 60_000)
+        // `--papertime-window-size=<w>x<h>` for the window SwiftUI opened as
+        // well, not only for one made here — and `--papertime-window-resize=
+        // <w>x<h>@<seconds>` to turn it later, for a layout that follows the
+        // window (a monitor on its side stacks the panes).
+        func size(_ text: String?) -> NSSize? {
+            let parts = text?.split(separator: "x").compactMap { Double($0) } ?? []
+            return parts.count == 2 ? NSSize(width: parts[0], height: parts[1]) : nil
+        }
+        let firstTime = !sized
+        sized = true
+        if firstTime, let wanted = size(Boot.setting("PAPERTIME_WINDOW_SIZE")) { window.setContentSize(wanted) }
+        if firstTime, let resize = Boot.setting("PAPERTIME_WINDOW_RESIZE")?.split(separator: "@"),
+           let wanted = size(resize.first.map(String.init)), let after = resize.dropFirst().first.flatMap({ Double($0) }) {
+            Task { @MainActor [weak window] in
+                try? await Task.sleep(for: .seconds(after))
+                guard let window else { return }
+                window.setContentSize(wanted)
+                window.setFrameOrigin(origin)
+                FileHandle.standardError.write(Data("window probe: resized to \(Int(wanted.width))x\(Int(wanted.height))\n".utf8))
+            }
+        }
         window.setFrameOrigin(origin)
         window.orderFront(nil)
         window.displayIfNeeded()
@@ -747,7 +772,9 @@ public enum WindowProbe {
     static func openIfNoneWasRestored() {
         guard Boot.setting("PAPERTIME_LIBRARY") != nil else { return }
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.5))
+            // Long enough for a Debug build's own window to come up and begin:
+            // two windows, and the picture is of the one nothing happened in.
+            try? await Task.sleep(for: .seconds(4))
             guard let model, !model.launchBegan, launchWindow == nil else { return }
             // `--papertime-window-size=<w>x<h>`: a window of another size, for
             // looking at what a wider screen holds.

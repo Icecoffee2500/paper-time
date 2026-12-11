@@ -63,62 +63,34 @@ private struct PaperInspectorForm: View {
         return draft != paper.meta.csl
     }
 
+    /// How wide the inspector is — a column beside the page, or a band
+    /// across a window that stands tall.
+    @State private var formWidth: CGFloat = 0
+    /// The authors' editor, over the band's byline.
+    @State private var editsAuthors = false
+    /// The new tag's name and colour, over the tags.
+    @State private var makesTag = false
+    /// Whether the inspector is a band across a window that stands tall.
+    @Environment(\.inspectorAcross) private var across
+    /// The group in front across a band — chosen in the band's rail.
+    @AppStorage(InfoGroup.storageKey) private var storedInfoGroup: InfoGroup = .overview
+    private var infoGroup: InfoGroup { InfoGroup.probeGroup ?? storedInfoGroup }
+
+    /// The parts of the form in a column, one under another.
+    private enum Part { case lead, fields, reading, record }
+
     var body: some View {
-        Form {
+        Group {
             if let paper {
-                header(for: paper)
-
-                // Before anything else: what is this? A form that asks a car
-                // manual for its journal is a form that makes the reader
-                // wrong, so the question comes before the fields it decides.
-                // Once answered it goes away — it is asked once in the life
-                // of a paper, and a form is no place for a switch that is
-                // never touched again. Changing it later is in the ⋯ menu and
-                // in the row's own menu.
-                if paper.meta.kindIsUnanswered { kindQuestion(for: paper) }
-
-                // Where it stands in the plans, and what is kept beside it:
-                // the two things a reader planning a week asks of a paper.
-                PlanInspectorSections(model: model, paper: paper)
-
-                let kind = paper.meta.shelfKind
-                if kind == .paper, paper.meta.confidence == .needsReview, !paper.meta.candidates.isEmpty {
-                    candidatesSection(for: paper)
+                if across {
+                    acrossBody(for: paper)
+                } else {
+                    form([.lead, .fields, .reading, .record], for: paper)
                 }
-
-                supplementsSection(for: paper)
-                switch kind {
-                case .paper:
-                    detailsSection
-                    AuthorListEditor(authors: $draft.author)
-                case .book:
-                    bookSection
-                    AuthorListEditor(authors: $draft.author, title: L("지은이", "Written by"))
-                case .document:
-                    documentSection
-                    AuthorListEditor(authors: $draft.author, title: L("쓴 사람", "Written by"))
-                }
-                saveRevertSection
-                readingStateSection
-                if kind != .document {
-                    identifiersSection(for: paper)
-                }
-                // For both kinds: every paper here is a file with a name, and
-                // the name is the one thing about it the app used to show and
-                // refuse to change.
-                fileSection(for: paper)
-                provenanceFooter(for: paper)
             }
         }
-        .formStyle(.grouped)
-        // A grouped form brings its own opaque background, which filled the
-        // whole inspector panel white and left no glass to see.
-        .scrollContentBackground(.hidden)
-        // And its own scroller. The sweep is window-wide, but it runs off the
-        // probes, and until this one there was none in the inspector: the
-        // form's bar was only ever taken away when some other panel happened
-        // to update after it appeared.
-        .hiddenScrollers()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { ($0.size.width / 20).rounded(.down) * 20 } action: { formWidth = $0 }
         .onDisappear { saveNoteIfNeeded() }
         .onChange(of: paperID) { old, _ in
             // The paper left behind keeps its memo, as it did when its form
@@ -141,6 +113,499 @@ private struct PaperInspectorForm: View {
         } message: {
             Text(renameError ?? "")
         }
+    }
+
+    /// One form holding some of the parts.
+    private func form(_ parts: [Part], for paper: LoadedPaper) -> some View {
+        Form {
+            ForEach(parts, id: \.self) { part in
+                self.part(part, for: paper)
+            }
+        }
+        .formStyle(.grouped)
+        // A grouped form brings its own opaque background, which filled the
+        // whole inspector panel white and left no glass to see.
+        .scrollContentBackground(.hidden)
+        // And its own scroller. The sweep is window-wide, but it runs off the
+        // probes, and until this one there was none in the inspector: the
+        // form's bar was only ever taken away when some other panel happened
+        // to update after it appeared.
+        .hiddenScrollers()
+    }
+
+    @ViewBuilder
+    private func part(_ part: Part, for paper: LoadedPaper) -> some View {
+        let kind = paper.meta.shelfKind
+        switch part {
+        case .lead:
+            header(for: paper)
+
+            // Before anything else: what is this? A form that asks a car
+            // manual for its journal is a form that makes the reader
+            // wrong, so the question comes before the fields it decides.
+            // Once answered it goes away — it is asked once in the life
+            // of a paper, and a form is no place for a switch that is
+            // never touched again. Changing it later is in the ⋯ menu and
+            // in the row's own menu.
+            if paper.meta.kindIsUnanswered { kindQuestion(for: paper) }
+
+            // Where it stands in the plans, and what is kept beside it:
+            // the two things a reader planning a week asks of a paper.
+            PlanInspectorSections(model: model, paper: paper)
+
+            if kind == .paper, paper.meta.confidence == .needsReview, !paper.meta.candidates.isEmpty {
+                candidatesSection(for: paper)
+            }
+
+            supplementsSection(for: paper)
+        case .fields:
+            switch kind {
+            case .paper: detailsSection
+            case .book: bookSection
+            case .document: documentSection
+            }
+            authorsEditor(for: kind)
+            saveRevertSection
+        case .reading:
+            readingStateSection(.all)
+        case .record:
+            if kind != .document {
+                identifiersSection(for: paper)
+            }
+            // For both kinds: every paper here is a file with a name, and
+            // the name is the one thing about it the app used to show and
+            // refuse to change.
+            fileSection(for: paper)
+            provenanceFooter(for: paper)
+        }
+    }
+
+    @ViewBuilder
+    private func authorsEditor(for kind: ShelfKind) -> some View {
+        switch kind {
+        case .paper: AuthorListEditor(authors: $draft.author)
+        case .book: AuthorListEditor(authors: $draft.author, title: L("지은이", "Written by"))
+        case .document: AuthorListEditor(authors: $draft.author, title: L("쓴 사람", "Written by"))
+        }
+    }
+
+    // MARK: - Across a band
+
+    /// The inspector as a band across a window that stands tall.
+    ///
+    /// A band is wide and short, so it is read across: the groups stand in a
+    /// rail at its left — where the width is — and the one chosen is laid
+    /// out beside them in columns of plain rows, a name and what it holds.
+    /// Nothing is boxed that is not somewhere to type: the grouped form's
+    /// cards, three abreast, were a band of blocks («굳이 모든 걸 저렇게
+    /// 블록으로 처리해야 해?», 2026-12-11), and the boxes of the first
+    /// version of this were a grid of the same. What separates two columns
+    /// is the room between them.
+    private func acrossBody(for paper: LoadedPaper) -> some View {
+        let kind = paper.meta.shelfKind
+        return HStack(alignment: .top, spacing: 0) {
+            infoRail
+            ScrollView(.vertical) {
+                Group {
+                    switch infoGroup {
+                    case .overview: bandOverview(for: paper, kind: kind)
+                    case .details: bandDetails(for: kind)
+                    case .reading: bandReading
+                    case .file: bandFile(for: paper, kind: kind)
+                    }
+                }
+                .labeledContentStyle(BandRowStyle())
+                .padding(.leading, 24)
+                .padding(.trailing, 18)
+                .padding(.top, 4)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .hiddenScrollers()
+        }
+    }
+
+    /// Whether the band has the width for three columns; under it, two.
+    private var bandIsWide: Bool { formWidth >= 1000 }
+    private static let columnGap: CGFloat = 32
+
+    /// The Info's groups, down the band's left edge — and, while the record
+    /// has been typed in, the two buttons that keep or drop what was typed:
+    /// in one place whichever group is showing.
+    private var infoRail: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(InfoGroup.allCases) { item in
+                let chosen = item == infoGroup
+                Button {
+                    withAnimation(Motion.move) { storedInfoGroup = item }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.symbol)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .frame(width: 18)
+                        Text(item.title).lineLimit(1)
+                    }
+                    .font(.system(size: 13, weight: chosen ? .semibold : .regular))
+                    .foregroundStyle(chosen ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: Band.pillRadius, style: .continuous)
+                            .fill(chosen ? Band.chosen : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .pressable(cornerRadius: Band.pillRadius)
+                .accessibilityAddTraits(chosen ? [.isSelected] : [])
+            }
+            Spacer(minLength: 8)
+            if isDirty {
+                HStack(spacing: 6) {
+                    Button(L("되돌리기", "Revert")) {
+                        if let paper { draft = paper.meta.csl }
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    Button(L("저장", "Save")) {
+                        guard var meta = paper?.meta else { return }
+                        meta.csl = draft
+                        Task { await model.update(meta: meta, for: paperID) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                }
+                .controlSize(.small)
+                .transition(.opacity)
+            }
+        }
+        .frame(width: 148)
+        .padding(.leading, Band.inset)
+        .padding(.bottom, Band.inset + 2)
+        .animation(Motion.move, value: isDirty)
+    }
+
+    // MARK: Overview
+
+    private func bandOverview(for paper: LoadedPaper, kind: ShelfKind) -> some View {
+        let candidates = kind == .paper && paper.meta.confidence == .needsReview && !paper.meta.candidates.isEmpty
+        return HStack(alignment: .top, spacing: Self.columnGap) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(paper.meta.displayTitle)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    if !paper.meta.displayAuthors.isEmpty {
+                        Text(paper.meta.displayAuthors)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    confidenceBadge(for: paper.meta.confidence)
+                        .font(.system(size: 12))
+                        .padding(.top, 1)
+                }
+                if paper.meta.kindIsUnanswered {
+                    kindQuestionBody(for: paper).frame(maxWidth: 340, alignment: .leading)
+                }
+                if candidates { candidatesSection(for: paper) }
+                supplementsSection(for: paper)
+                if !bandIsWide {
+                    PlanInspectorSections(model: model, paper: paper, part: .plan)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            if bandIsWide {
+                PlanInspectorSections(model: model, paper: paper, part: .plan)
+                    .frame(width: 250, alignment: .topLeading)
+            }
+            PlanInspectorSections(model: model, paper: paper, part: .materials)
+                .frame(width: bandIsWide ? 290 : 260, alignment: .topLeading)
+        }
+    }
+
+    // MARK: Details
+
+    /// A record field across a band.
+    private enum Field: Hashable {
+        case title, subtitle, year, venue, volume, issue, pages, publisher, place, edition, isbn, doi, url, type, documentType
+    }
+
+    /// The fields below the title, by kind — the column's sections in order.
+    private func gridFields(for kind: ShelfKind) -> [Field] {
+        switch kind {
+        case .paper: [.year, .venue, .volume, .issue, .pages, .publisher, .doi, .url, .type]
+        case .book: [.year, .publisher, .place, .edition, .isbn, .doi, .url]
+        case .document: [.publisher, .year, .url, .documentType]
+        }
+    }
+
+    /// The record, read across: what the thing is called and who wrote it
+    /// at the left with the room a title needs, and the rest in columns of
+    /// short rows beside it.
+    private func bandDetails(for kind: ShelfKind) -> some View {
+        let fields = gridFields(for: kind)
+        let half = (fields.count + 1) / 2
+        return HStack(alignment: .top, spacing: Self.columnGap) {
+            VStack(alignment: .leading, spacing: 7) {
+                bandField(.title, kind: kind)
+                bandField(.subtitle, kind: kind)
+                LabeledContent(authorsTitle(for: kind)) { bandAuthors(for: kind) }
+                if !bandIsWide {
+                    ForEach(fields.prefix(half), id: \.self) { bandField($0, kind: kind) }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            if bandIsWide {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(fields.prefix(half), id: \.self) { bandField($0, kind: kind) }
+                }
+                .frame(width: 236, alignment: .topLeading)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(fields.dropFirst(half), id: \.self) { bandField($0, kind: kind) }
+            }
+            .frame(width: 236, alignment: .topLeading)
+        }
+    }
+
+    private func authorsTitle(for kind: ShelfKind) -> String {
+        switch kind {
+        case .paper: L("저자", "Authors")
+        case .book: L("지은이", "Written by")
+        case .document: L("쓴 사람", "Written by")
+        }
+    }
+
+    /// The byline as words, and the editor one press away — the forty
+    /// fields of twenty authors do not belong in a band.
+    private func bandAuthors(for kind: ShelfKind) -> some View {
+        Button {
+            editsAuthors = true
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(draft.author.isEmpty ? L("저자 없음", "No authors") : draft.author.map(\.displayName).joined(separator: ", "))
+                    .font(.system(size: 13))
+                    .foregroundStyle(draft.author.isEmpty ? .secondary : .primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 4)
+                Image(systemName: "pencil")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pressable(cornerRadius: Corner.control)
+        .padding(.leading, -7)
+        .help(L("저자 고치기", "Edit the authors"))
+        .popover(isPresented: $editsAuthors, arrowEdge: .top) {
+            Form { authorsEditor(for: kind) }
+                .formStyle(.grouped)
+                .frame(width: 380, height: 420)
+        }
+    }
+
+    /// What an empty field shows: that it is there, and empty.
+    private static var blank: Text { Text("—") }
+
+    private func bandField(_ field: Field, kind: ShelfKind) -> some View {
+        LabeledContent(fieldTitle(field, kind: kind)) {
+            switch field {
+            case .type, .documentType:
+                fieldControl(field)
+                    .labelsHidden()
+                    .fixedSize()
+            default:
+                BandFieldBox { fieldControl(field).labelsHidden() }
+            }
+        }
+    }
+
+    private func fieldTitle(_ field: Field, kind: ShelfKind) -> String {
+        switch field {
+        case .title: L("제목", "Title")
+        case .subtitle: L("부제", "Subtitle")
+        case .year: L("해", "Year")
+        case .venue: L("학술지·학회", "Venue")
+        case .volume: L("권", "Volume")
+        case .issue: L("호", "Issue")
+        case .pages: L("쪽", "Pages")
+        case .publisher: kind == .document ? L("펴낸 곳", "From") : L("출판사", "Publisher")
+        case .place: L("펴낸 곳", "Place")
+        case .edition: L("판", "Edition")
+        case .isbn: "ISBN"
+        case .doi: "DOI"
+        case .url: "URL"
+        case .type: L("종류", "Type")
+        case .documentType: L("종류", "Kind")
+        }
+    }
+
+    @ViewBuilder
+    private func fieldControl(_ field: Field) -> some View {
+        switch field {
+        // A title is the one field that runs long: it wraps rather than
+        // being cut off at the column's edge.
+        case .title: TextField("", text: stringBinding(\.title), prompt: Self.blank, axis: .vertical).lineLimit(1 ... 3).textFieldStyle(.plain)
+        case .subtitle: TextField("", text: stringBinding(\.subtitle), prompt: Self.blank, axis: .vertical).lineLimit(1 ... 2).textFieldStyle(.plain)
+        case .year: TextField("", text: yearBinding, prompt: Self.blank).textFieldStyle(.plain)
+        case .venue: TextField("", text: stringBinding(\.containerTitle), prompt: Self.blank).textFieldStyle(.plain)
+        case .volume: TextField("", text: stringBinding(\.volume), prompt: Self.blank).textFieldStyle(.plain)
+        case .issue: TextField("", text: stringBinding(\.issue), prompt: Self.blank).textFieldStyle(.plain)
+        case .pages: TextField("", text: stringBinding(\.page), prompt: Self.blank).textFieldStyle(.plain)
+        case .publisher: TextField("", text: stringBinding(\.publisher), prompt: Self.blank).textFieldStyle(.plain)
+        case .place: TextField("", text: stringBinding(\.publisherPlace), prompt: Self.blank).textFieldStyle(.plain)
+        case .edition: TextField("", text: stringBinding(\.edition), prompt: Self.blank).textFieldStyle(.plain)
+        case .isbn: TextField("", text: stringBinding(\.isbn), prompt: Self.blank).textFieldStyle(.plain)
+        case .doi: TextField("", text: stringBinding(\.doi), prompt: Self.blank).textFieldStyle(.plain)
+        case .url: TextField("", text: stringBinding(\.url), prompt: Self.blank).textFieldStyle(.plain)
+        case .type:
+            Picker("", selection: $draft.type) {
+                ForEach(CSLType.allCases, id: \.self) { type in
+                    Text(displayName(for: type)).tag(type)
+                }
+            }
+            .pickerStyle(.menu)
+            .buttonStyle(.borderless)
+        case .documentType:
+            Picker("", selection: $draft.type) {
+                ForEach(Self.documentTypes.filter { $0 != .book || draft.type == .book }, id: \.self) { type in
+                    Text(displayName(for: type)).tag(type)
+                }
+            }
+            .pickerStyle(.menu)
+            .buttonStyle(.borderless)
+        }
+    }
+
+    // MARK: Reading
+
+    private var bandReading: some View {
+        let controls = VStack(alignment: .leading, spacing: 8) {
+            LabeledContent(L("상태", "Status")) {
+                BandTabs(
+                    tabs: PaperState.ReadingStatus.allCases.map {
+                        .init(item: $0, title: readingStatusLabel($0), symbol: $0.symbolName)
+                    },
+                    selection: readingStatusBinding, fills: false
+                )
+                .fixedSize()
+            }
+            LabeledContent(L("즐겨찾기", "Favorite")) {
+                Toggle("", isOn: favoriteBinding)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+            }
+            LabeledContent(L("별점", "Rating")) { ratingStars }
+        }
+        let memo = VStack(alignment: .leading, spacing: 8) {
+            BandCaption(L("메모", "Note"))
+            BandFieldBox(quiet: false) {
+                TextField("", text: $noteDraft, prompt: Text(L("이 논문에 대해 한두 줄", "A line or two on this paper")), axis: .vertical)
+                    .lineLimit(4 ... 9)
+                    .textFieldStyle(.plain)
+                    .onSubmit { saveNoteIfNeeded() }
+            }
+        }
+        return HStack(alignment: .top, spacing: Self.columnGap) {
+            VStack(alignment: .leading, spacing: 16) {
+                controls
+                if !bandIsWide { tagsRow }
+            }
+            .frame(width: 330, alignment: .topLeading)
+            if bandIsWide {
+                tagsRow.frame(width: 230, alignment: .topLeading)
+            }
+            memo.frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+    }
+
+    // MARK: File
+
+    private func bandFile(for paper: LoadedPaper, kind: ShelfKind) -> some View {
+        let ids = paper.meta.identifiers
+        let rows: [(String, String)] = kind == .document ? [] : [
+            ("DOI", ids.doi), ("arXiv", ids.arxiv), ("PMID", ids.pmid), (L("BibTeX 키", "BibTeX Key"), paper.meta.bibKey),
+        ].compactMap { pair in pair.1.flatMap { $0.isEmpty ? nil : (pair.0, $0) } }
+        return HStack(alignment: .top, spacing: Self.columnGap) {
+            VStack(alignment: .leading, spacing: 8) {
+                // The name gets the column's whole width: it is the one
+                // thing here that is long, and the one that is typed in.
+                LabeledContent(L("이름", "Name")) {
+                    BandFieldBox {
+                        TextField("", text: $nameDraft)
+                            .textFieldStyle(.plain)
+                            .focused($nameIsFocused)
+                            .onSubmit { commitName() }
+                            .onChange(of: nameIsFocused) { _, focused in
+                                if !focused { commitName() }
+                            }
+                    }
+                }
+                LabeledContent(L("쪽", "Pages")) {
+                    Text("\(paper.meta.file.pageCount)").font(.system(size: 13)).monospacedDigit()
+                }
+                switch model.provenance(of: paper) {
+                case .unknown?, nil: EmptyView()
+                default: LabeledContent(L("원본", "Original")) { fileStanding(for: paper) }
+                }
+                LabeledContent("") {
+                    Button {
+                        #if os(macOS)
+                        NSWorkspace.shared.activateFileViewerSelecting([paper.documentURL])
+                        #endif
+                    } label: {
+                        Label(L("폴더에서 보기", "Show in Finder"), systemImage: "folder")
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(rows, id: \.0) { row in
+                    LabeledContent(row.0) {
+                        HStack(spacing: 6) {
+                            Text(row.1)
+                                .font(.system(size: 13))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                            Button {
+                                copyToPasteboard(row.1)
+                            } label: {
+                                Image(systemName: "doc.on.doc").font(.system(size: 11))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help(L("\(row.0) 복사", "Copy \(row.0)"))
+                            .accessibilityLabel(L("\(row.0) 복사", "Copy \(row.0)"))
+                        }
+                    }
+                }
+                LabeledContent(L("출처", "Source")) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(humanized(paper.meta.provenance.source)).font(.system(size: 13))
+                        Text(paper.meta.provenance.fetchedAt.formatted(date: .abbreviated, time: .shortened))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(width: bandIsWide ? 340 : 280, alignment: .topLeading)
+        }
+        // The file can be renamed from somewhere else — Finder, another
+        // device — and then the field is showing a name nobody uses.
+        .onChange(of: paper.documentURL) { _, url in nameDraft = url.lastPathComponent }
     }
 
     // MARK: - Header
@@ -191,6 +656,11 @@ private struct PaperInspectorForm: View {
     @ViewBuilder
     private func kindQuestion(for paper: LoadedPaper) -> some View {
         Section {
+            kindQuestionBody(for: paper).padding(.vertical, 4)
+        }
+    }
+
+    private func kindQuestionBody(for paper: LoadedPaper) -> some View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(L("이 PDF는 무엇인가요?", "What is this PDF?"))
                     .font(.headline)
@@ -204,9 +674,8 @@ private struct PaperInspectorForm: View {
                 Text(hint(for: paper.meta.guessedKind))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, 4)
-        }
     }
 
     /// The answer, and the way back from it.
@@ -342,6 +811,13 @@ private struct PaperInspectorForm: View {
 
     private var detailsSection: some View {
         Section(L("서지 정보", "Details")) {
+            firstFields
+            laterFields
+        }
+    }
+
+    @ViewBuilder
+    private var firstFields: some View {
             TextField(L("제목", "Title"), text: stringBinding(\.title))
             TextField(L("부제", "Subtitle"), text: stringBinding(\.subtitle))
             TextField(L("해", "Year"), text: yearBinding)
@@ -352,6 +828,10 @@ private struct PaperInspectorForm: View {
             TextField(L("권", "Volume"), text: stringBinding(\.volume))
             TextField(L("호", "Issue"), text: stringBinding(\.issue))
             TextField(L("쪽", "Pages"), text: stringBinding(\.page))
+    }
+
+    @ViewBuilder
+    private var laterFields: some View {
             TextField(L("출판사", "Publisher"), text: stringBinding(\.publisher))
             TextField("DOI", text: stringBinding(\.doi))
             TextField("URL", text: stringBinding(\.url))
@@ -360,7 +840,6 @@ private struct PaperInspectorForm: View {
                     Text(displayName(for: type)).tag(type)
                 }
             }
-        }
     }
 
     /// The form a book gets: who published it, where, which edition, its
@@ -428,31 +907,7 @@ private struct PaperInspectorForm: View {
                     if !focused { commitName() }
                 }
             LabeledContent(L("쪽", "Pages"), value: "\(paper.meta.file.pageCount)")
-            // One quiet line on where the file stands against its import,
-            // and — only when another program wrote it out again — the way
-            // back. Said nowhere else: it is true of the file, not the paper.
-            switch model.provenance(of: paper) {
-            case .pristine?:
-                Text(L("원본 그대로예요.", "The file is as you imported it."))
-                    .font(.caption).foregroundStyle(.secondary)
-            case .appended?:
-                Text(L("원본은 그대로 두고 표시만 뒤에 덧붙였어요.", "The original is intact. Marks follow it."))
-                    .font(.caption).foregroundStyle(.secondary)
-            case .rewritten?:
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(L("다른 앱이 파일을 다시 썼어요. 글자가 원본과 다를 수 있어요.", "Another app rewrote this file. Its text may differ from the original."))
-                        .font(.caption).foregroundStyle(.secondary)
-                    #if os(macOS)
-                    if Legacy.restoreOriginalText {
-                        Button(L("원본 글자 되살리기…", "Restore Original Text…")) {
-                            model.chooseOriginal(for: paper.id)
-                        }
-                    }
-                    #endif
-                }
-            case .unknown?, nil:
-                EmptyView()
-            }
+            fileStanding(for: paper)
             Button(L("폴더에서 보기", "Show in Finder")) {
                 #if os(macOS)
                 NSWorkspace.shared.activateFileViewerSelecting([paper.documentURL])
@@ -462,6 +917,35 @@ private struct PaperInspectorForm: View {
         // The file can be renamed from somewhere else — Finder, another
         // device — and then the field is showing a name nobody uses.
         .onChange(of: paper.documentURL) { _, url in nameDraft = url.lastPathComponent }
+    }
+
+    /// One quiet line on where the file stands against its import, and —
+    /// only when another program wrote it out again — the way back. Said
+    /// nowhere else: it is true of the file, not the paper.
+    @ViewBuilder
+    private func fileStanding(for paper: LoadedPaper) -> some View {
+        switch model.provenance(of: paper) {
+        case .pristine?:
+            Text(L("원본 그대로예요.", "The file is as you imported it."))
+                .font(.caption).foregroundStyle(.secondary)
+        case .appended?:
+            Text(L("원본은 그대로 두고 표시만 뒤에 덧붙였어요.", "The original is intact. Marks follow it."))
+                .font(.caption).foregroundStyle(.secondary)
+        case .rewritten?:
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L("다른 앱이 파일을 다시 썼어요. 글자가 원본과 다를 수 있어요.", "Another app rewrote this file. Its text may differ from the original."))
+                    .font(.caption).foregroundStyle(.secondary)
+                #if os(macOS)
+                if Legacy.restoreOriginalText {
+                    Button(L("원본 글자 되살리기…", "Restore Original Text…")) {
+                        model.chooseOriginal(for: paper.id)
+                    }
+                }
+                #endif
+            }
+        case .unknown?, nil:
+            EmptyView()
+        }
     }
 
     /// Asks for the rename, and puts the name back if the disk says no.
@@ -572,24 +1056,34 @@ private struct PaperInspectorForm: View {
     /// which meant a change made anywhere else — the list, a drag onto the
     /// sidebar — never showed here, and a change made here was written from a
     /// snapshot that had since gone stale.
-    private var readingStateSection: some View {
-        Section(L("읽기", "Reading")) {
-            Picker(L("상태", "Status"), selection: readingStatusBinding) {
-                ForEach(PaperState.ReadingStatus.allCases, id: \.self) { status in
-                    Label(readingStatusLabel(status), systemImage: status.symbolName)
-                        .tag(status)
+    /// Which of the reading rows a section holds: all, in a column; across
+    /// a band, the controls, the tags and the memo each in their own.
+    private enum ReadingRows { case all, controls, tags, memo }
+
+    private func readingStateSection(_ rows: ReadingRows) -> some View {
+        Section(rows == .all || rows == .controls ? L("읽기", "Reading") : rows == .tags ? L("태그", "Tags") : L("메모", "Note")) {
+            if rows == .all || rows == .controls {
+                Picker(L("상태", "Status"), selection: readingStatusBinding) {
+                    ForEach(PaperState.ReadingStatus.allCases, id: \.self) { status in
+                        Label(readingStatusLabel(status), systemImage: status.symbolName)
+                            .tag(status)
+                    }
                 }
+
+                Toggle(L("즐겨찾기", "Favorite"), isOn: favoriteBinding)
+
+                ratingControl
             }
 
-            Toggle(L("즐겨찾기", "Favorite"), isOn: favoriteBinding)
+            if rows == .all || rows == .tags {
+                tagsRow
+            }
 
-            ratingControl
-
-            tagsRow
-
-            TextField(L("메모", "Note"), text: $noteDraft, axis: .vertical)
-                .lineLimit(3 ... 8)
-                .onSubmit { saveNoteIfNeeded() }
+            if rows == .all || rows == .memo {
+                TextField(L("메모", "Note"), text: $noteDraft, axis: .vertical)
+                    .lineLimit(rows == .memo ? 6 ... 8 : 3 ... 8)
+                    .onSubmit { saveNoteIfNeeded() }
+            }
         }
     }
 
@@ -600,8 +1094,10 @@ private struct PaperInspectorForm: View {
     private var tagsRow: some View {
         let worn = Set(paper?.meta.tagIDs ?? [])
         let tags = model.manifest.tags
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: across ? 8 : 6) {
             Text(L("태그", "Tags"))
+                .font(across ? .system(size: 11, weight: .semibold) : .body)
+                .foregroundStyle(across ? .secondary : .primary)
                 // `--papertime-tags=1`: what the row shows, for a probe — a
                 // photograph of the inspector is blank (`cacheDisplay`).
                 .onAppear {
@@ -609,11 +1105,10 @@ private struct PaperInspectorForm: View {
                     let said = tags.map { "\($0.name)(\($0.color.rawValue))\(worn.contains($0.id) ? "*" : "")" }.joined(separator: ", ")
                     FileHandle.standardError.write(Data("tags row: [\(said)]\n".utf8))
                 }
-            if tags.isEmpty {
-                Text(L("옆 목록의 «새 태그…»로 태그를 만들어요.", "Make a tag with New Tag… in the sidebar."))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            } else {
+            // A tag is made where it is wanted: here, on the paper it is
+            // for. It was made only in the sidebar, and this row could say
+            // so and do nothing («태그는 왜 여기서 추가할 수가 없지?»).
+            do {
                 ChipFlow(spacing: 6) {
                     ForEach(tags) { tag in
                         let on = worn.contains(tag.id)
@@ -638,6 +1133,29 @@ private struct PaperInspectorForm: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(on ? [.isSelected] : [])
+                    }
+                    Button {
+                        makesTag = true
+                    } label: {
+                        Label(L("새 태그", "New Tag"), systemImage: "plus")
+                            .labelStyle(.titleAndIcon)
+                            .font(.callout)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.primary.opacity(0.05)))
+                            .foregroundStyle(.secondary)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("태그를 만들어 이 논문에 달아요", "Make a tag and put it on this paper"))
+                    .popover(isPresented: $makesTag, arrowEdge: .bottom) {
+                        NewTagPopover { name, color in
+                            makesTag = false
+                            Task {
+                                let tag = await model.addTag(named: name, color: color)
+                                await model.setTags((paper?.meta.tagIDs ?? []) + [tag.id], for: paperID)
+                            }
+                        }
                     }
                 }
             }
@@ -667,7 +1185,13 @@ private struct PaperInspectorForm: View {
         return HStack {
             Text(L("별점", "Rating"))
             Spacer()
-            HStack(spacing: 2) {
+            ratingStars
+        }
+    }
+
+    private var ratingStars: some View {
+        let rating = paper?.state.rating ?? 0
+        return HStack(spacing: 2) {
                 ForEach(1 ... 5, id: \.self) { value in
                     Button {
                         // Tapping the current rating clears it, which is the
@@ -682,7 +1206,6 @@ private struct PaperInspectorForm: View {
                     .accessibilityLabel(L("별 \(value)개", "\(value) star\(value == 1 ? "" : "s")"))
                     .accessibilityAddTraits(rating >= value ? [.isSelected] : [])
                 }
-            }
         }
     }
 
@@ -780,6 +1303,63 @@ private struct PaperInspectorForm: View {
 }
 
 
+/// A new tag, named and coloured in a popover over the tags it joins.
+private struct NewTagPopover: View {
+    let onCreate: (String, Tag.Color) -> Void
+    @State private var name = ""
+    @State private var color: Tag.Color = .blue
+    @FocusState private var typing: Bool
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            TextField(L("태그 이름", "Tag Name"), text: $name)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                .focused($typing)
+                .onSubmit(create)
+            HStack(spacing: 7) {
+                ForEach(Tag.Color.allCases, id: \.self) { candidate in
+                    Button {
+                        color = candidate
+                    } label: {
+                        Circle()
+                            .fill(candidate.swiftUIColor)
+                            .frame(width: 18, height: 18)
+                            .overlay {
+                                if candidate == color {
+                                    Circle().strokeBorder(.primary.opacity(0.7), lineWidth: 2)
+                                }
+                            }
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(candidate.rawValue)
+                    .accessibilityAddTraits(candidate == color ? [.isSelected] : [])
+                }
+                Spacer(minLength: 8)
+                Button(L("만들기", "Create"), action: create)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .disabled(trimmed.isEmpty)
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
+        .onAppear { typing = true }
+    }
+
+    private func create() {
+        guard !trimmed.isEmpty else { return }
+        onCreate(trimmed, color)
+    }
+}
+
 /// Chips laid left to right, wrapping to the next line when the row is
 /// full — what an `HStack` cannot do, and a `Grid` cannot do with chips of
 /// different widths.
@@ -816,5 +1396,48 @@ struct ChipFlow: Layout {
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
+    }
+}
+
+/// The groups of the inspector's Info across a band: chosen in the rail at
+/// the band's left and shown beside it, by the one view (`acrossBody`) — two
+/// views each reading the choice left the lit one behind the shown one.
+enum InfoGroup: String, CaseIterable, Identifiable {
+    case overview, details, reading, file
+
+    static let storageKey = "infoAcrossGroup"
+    /// `--papertime-info-group=details`: a probe's group, kept nowhere.
+    static var probeGroup: InfoGroup? { Boot.setting("PAPERTIME_INFO_GROUP").flatMap(InfoGroup.init(rawValue:)) }
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overview: L("개요", "Overview")
+        case .details: L("서지 정보", "Details")
+        case .reading: L("읽기", "Reading")
+        case .file: L("파일", "File")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .overview: "doc.text.magnifyingglass"
+        case .details: "text.book.closed"
+        case .reading: "book"
+        case .file: "doc"
+        }
+    }
+}
+
+/// Whether the inspector is a band across a window that stands tall.
+private struct InspectorAcrossKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var inspectorAcross: Bool {
+        get { self[InspectorAcrossKey.self] }
+        set { self[InspectorAcrossKey.self] = newValue }
     }
 }

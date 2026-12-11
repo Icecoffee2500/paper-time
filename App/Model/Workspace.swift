@@ -586,10 +586,25 @@ extension AppModel {
 
     // MARK: Keeping it
 
-    /// The arrangement as it is written down.
+    /// The arrangement as it is written down — the inspector as it is in a
+    /// wide window, even while the window stands tall.
     var windowArrangement: WindowArrangement {
-        WindowArrangement(panes: panes, inspectorShown: showsInspector, inspectorFloats: inspectorFloats,
-                          floatingFrame: floatingInspectorFrame)
+        let inspector = windowStandsTall ? otherWayInspector : (shows: showsInspector, floats: inspectorFloats)
+        return WindowArrangement(panes: panes, inspectorShown: inspector.shows, inspectorFloats: inspector.floats,
+                                 floatingFrame: floatingInspectorFrame)
+    }
+
+    /// The window turned on its side, or back: the inspector each way keeps
+    /// its own state, and a tall window's starts closed — the band it would
+    /// take is the paper's, and its key brings it back.
+    func windowTurned(tall: Bool) {
+        guard tall != windowStandsTall else { return }
+        let here = (shows: showsInspector, floats: inspectorFloats)
+        let wanted = otherWayInspector
+        otherWayInspector = here
+        windowStandsTall = tall
+        inspectorFloats = wanted.floats
+        showsInspector = wanted.shows
     }
 
     /// Writes the arrangement down — never in a probe's run, which shares

@@ -1105,14 +1105,36 @@ struct PaperMenu: View {
         }
         #if os(macOS)
         // Beside the paper already open: a half, or a quarter, of the page.
+        // The same zones in a tall window are drawn turned on their side
+        // (`SplitReaderView.turned`): the left column is the top row, and a
+        // column's lower pane stands to the right — so the names follow.
+        // With one paper open, a column of two is one over the other: above
+        // and below, beside left and right, whichever way the window stands.
         Menu {
-            dockButton(.left, L("왼쪽에", "Left Half"), "rectangle.lefthalf.inset.filled")
-            dockButton(.right, L("오른쪽에", "Right Half"), "rectangle.righthalf.inset.filled")
-            Divider()
-            dockButton(.topLeft, L("왼쪽 위에", "Top Left"), "rectangle.inset.topleft.filled")
-            dockButton(.topRight, L("오른쪽 위에", "Top Right"), "rectangle.inset.topright.filled")
-            dockButton(.bottomLeft, L("왼쪽 아래에", "Bottom Left"), "rectangle.inset.bottomleft.filled")
-            dockButton(.bottomRight, L("오른쪽 아래에", "Bottom Right"), "rectangle.inset.bottomright.filled")
+            let tall = app.windowStandsTall
+            let alone = app.split == nil
+            if tall {
+                dockButton(.left, L("위에", "Top Half"), "rectangle.tophalf.inset.filled")
+                dockButton(.right, L("아래에", "Bottom Half"), "rectangle.bottomhalf.inset.filled")
+                if alone {
+                    dockButton(.topLeft, L("왼쪽에", "Left Half"), "rectangle.lefthalf.inset.filled")
+                    dockButton(.bottomLeft, L("오른쪽에", "Right Half"), "rectangle.righthalf.inset.filled")
+                }
+            } else {
+                dockButton(.left, L("왼쪽에", "Left Half"), "rectangle.lefthalf.inset.filled")
+                dockButton(.right, L("오른쪽에", "Right Half"), "rectangle.righthalf.inset.filled")
+                if alone {
+                    dockButton(.topLeft, L("위에", "Top Half"), "rectangle.tophalf.inset.filled")
+                    dockButton(.bottomLeft, L("아래에", "Bottom Half"), "rectangle.bottomhalf.inset.filled")
+                }
+            }
+            if !alone {
+                Divider()
+                dockButton(.topLeft, L("왼쪽 위에", "Top Left"), "rectangle.inset.topleft.filled")
+                dockButton(tall ? .bottomLeft : .topRight, L("오른쪽 위에", "Top Right"), "rectangle.inset.topright.filled")
+                dockButton(tall ? .topRight : .bottomLeft, L("왼쪽 아래에", "Bottom Left"), "rectangle.inset.bottomleft.filled")
+                dockButton(.bottomRight, L("오른쪽 아래에", "Bottom Right"), "rectangle.inset.bottomright.filled")
+            }
         } label: {
             Label(L("나란히 열기", "Open Side by Side"), systemImage: "rectangle.split.2x1")
         }

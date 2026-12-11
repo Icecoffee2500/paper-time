@@ -41,7 +41,12 @@ enum BoardColumn: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    var width: CGFloat {
+    /// How wide the column is: as dragged by its edge in the header, else
+    /// `defaultWidth` (2026-12-11: «각각의 열들의 너비를 내가 조절할 수 있게»).
+    @MainActor var width: CGFloat { BoardWidths.shared.width(of: self) }
+
+    /// The width a column starts at, and goes back to on a double click.
+    var defaultWidth: CGFloat {
         switch self {
         case .authors: 110
         case .year: 44
@@ -59,6 +64,102 @@ enum BoardColumn: String, CaseIterable, Identifiable, Hashable {
         case .added: 76
         case .opened: 96
         }
+    }
+}
+
+/// The widths the columns were dragged to, for every board — a column is
+/// as wide on a plan as on a shelf. Kept between launches; a probe reads its
+/// own (`--papertime-plan-widths=day:180,venue:150`) and keeps nothing.
+@MainActor @Observable
+final class BoardWidths {
+    static let shared = BoardWidths()
+    static let least: CGFloat = 28
+    static let most: CGFloat = 480
+    private static let key = "boardColumnWidths"
+    private static var isProbe: Bool { Boot.setting("PAPERTIME_LIBRARY") != nil }
+
+    private var widths: [String: CGFloat]
+
+    private init() {
+        if Self.isProbe {
+            var asked: [String: CGFloat] = [:]
+            for pair in (Boot.setting("PAPERTIME_PLAN_WIDTHS") ?? "").split(separator: ",") {
+                let parts = pair.split(separator: ":")
+                if parts.count == 2, let value = Double(parts[1]) { asked[String(parts[0])] = CGFloat(value) }
+            }
+            widths = asked
+        } else {
+            let stored = UserDefaults.standard.dictionary(forKey: Self.key) as? [String: Double] ?? [:]
+            widths = stored.mapValues { CGFloat($0) }
+        }
+    }
+
+    func width(of column: BoardColumn) -> CGFloat { widths[column.rawValue] ?? column.defaultWidth }
+
+    func isChanged(_ column: BoardColumn) -> Bool { widths[column.rawValue] != nil }
+
+    /// Sets a column's width while it is dragged; `store` writes it down.
+    func set(_ width: CGFloat, for column: BoardColumn) {
+        let width = min(max(width.rounded(), Self.least), Self.most)
+        widths[column.rawValue] = width == column.defaultWidth ? nil : width
+    }
+
+    func reset(_ column: BoardColumn? = nil) {
+        if let column { widths[column.rawValue] = nil } else { widths = [:] }
+        store()
+    }
+
+    func store() {
+        guard !Self.isProbe else { return }
+        if widths.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.key)
+        } else {
+            UserDefaults.standard.set(widths.mapValues { Double($0) }, forKey: Self.key)
+        }
+    }
+}
+
+/// The edge of a column in the header, in the gap after it: dragged, it
+/// makes the column wider or narrower; a double click puts it back.
+struct BoardColumnEdge: View {
+    let column: BoardColumn
+    @State private var start: CGFloat?
+    @State private var hovering = false
+
+    var body: some View {
+        let lit = hovering || start != nil
+        Rectangle()
+            .fill(.clear)
+            .frame(width: 10)
+            .frame(maxHeight: .infinity)
+            .overlay {
+                Capsule()
+                    .fill(Color.secondary.opacity(lit ? 0.55 : 0.18))
+                    .frame(width: lit ? 2 : 1, height: 14)
+                    .animation(Motion.tap, value: lit)
+            }
+            .contentShape(Rectangle())
+            .onHover { inside in
+                hovering = inside
+                if inside { NSCursor.resizeLeftRight.set() } else if start == nil { NSCursor.arrow.set() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { drag in
+                        let from = start ?? BoardWidths.shared.width(of: column)
+                        if start == nil { start = from }
+                        BoardWidths.shared.set(from + drag.translation.width, for: column)
+                        NSCursor.resizeLeftRight.set()
+                    }
+                    .onEnded { _ in
+                        start = nil
+                        BoardWidths.shared.store()
+                        if !hovering { NSCursor.arrow.set() }
+                    }
+            )
+            .simultaneousGesture(TapGesture(count: 2).onEnded { BoardWidths.shared.reset(column) })
+            .help(L("끌어서 열 너비를 바꿔요 — 두 번 누르면 처음 너비로", "Drag to resize the column — double-click to restore its width"))
+            .accessibilityLabel(L("열 너비", "Column Width"))
     }
 }
 
@@ -149,7 +250,7 @@ struct BoardGeometry: Equatable {
 
     /// The row is 20 points of padding a side, the ring (22) and its gap, the
     /// title, a gap, and the columns with 10 between them.
-    static func of(width: CGFloat, columns: [BoardColumn]) -> BoardGeometry {
+    @MainActor static func of(width: CGFloat, columns: [BoardColumn]) -> BoardGeometry {
         let content = columns.reduce(0) { $0 + $1.width } + 10 * CGFloat(max(0, columns.count - 1))
         let room = width - 82
         if columns.isEmpty || room - content >= titleLeast {
@@ -183,6 +284,8 @@ struct SlidingColumns<Cell: View>: View {
     let columns: [BoardColumn]
     let geometry: BoardGeometry
     let slide: BoardSlide
+    /// The header's: each column has an edge that drags its width.
+    var resizable = false
     @ViewBuilder let cell: (BoardColumn) -> Cell
 
     var body: some View {
@@ -215,6 +318,10 @@ struct SlidingColumns<Cell: View>: View {
                 let seen = start + column.width > 0 && start < geometry.viewport
                 cell(column)
                     .frame(width: column.width, alignment: .leading)
+                    .overlay(alignment: .trailing) {
+                        // In the gap after the column, its middle on the gap's.
+                        if resizable { BoardColumnEdge(column: column).offset(x: 10) }
+                    }
                     .allowsHitTesting(!geometry.slides || seen)
             }
         }
@@ -1000,7 +1107,7 @@ struct PlanBoard: View {
                 .frame(width: geometry.title, alignment: .leading)
                 .frame(maxWidth: geometry.title == nil ? .infinity : nil, alignment: .leading)
                 .zIndex(1)
-            SlidingColumns(columns: columns, geometry: geometry, slide: slide) { column in
+            SlidingColumns(columns: columns, geometry: geometry, slide: slide, resizable: true) { column in
                 headerLabel(column.title(for: kind.shelfKind), column: column)
             }
             .overlay(alignment: .leading) {
@@ -1033,6 +1140,9 @@ struct PlanBoard: View {
             Button(L("기본으로 되돌리기", "Restore Defaults")) {
                 hidden[kind.key] = nil
                 PlanBoard.storeColumns(hidden)
+            }
+            Button(L("열 너비 되돌리기", "Restore Column Widths")) {
+                withAnimation(Motion.move) { BoardWidths.shared.reset() }
             }
         }
         .help(L("열 머리를 오른쪽 클릭하면 보일 열을 고를 수 있어요", "Right-click a column to choose what shows"))

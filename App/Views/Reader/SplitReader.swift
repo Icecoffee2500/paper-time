@@ -18,9 +18,18 @@ struct SplitReaderView: View {
     @Environment(AppModel.self) private var app
 
     private static let gap: CGFloat = 8
+    /// Whether papers side by side are turned on their side: in a window
+    /// that stands tall, the two columns are two rows — one paper over the
+    /// other — and a column's two panes stand side by side (2026-12-11:
+    /// «가로로만 배치할 수 있게 하지 말고, 아래 위에도»). The arrangement
+    /// is the same; only the way it is drawn turns, so nothing is lost when
+    /// the window turns back.
+    private var turned: Bool { app.windowStandsTall }
 
     var body: some View {
-        HStack(spacing: Self.gap) {
+        // One layout either way, so the readers are moved, not built again.
+        let outer = turned ? AnyLayout(VStackLayout(spacing: Self.gap)) : AnyLayout(HStackLayout(spacing: Self.gap))
+        outer {
             column(arrangement.left)
             if let right = arrangement.right { column(right) }
         }
@@ -28,7 +37,8 @@ struct SplitReaderView: View {
     }
 
     private func column(_ column: SplitArrangement.Column) -> some View {
-        VStack(spacing: Self.gap) {
+        let inner = turned ? AnyLayout(HStackLayout(spacing: Self.gap)) : AnyLayout(VStackLayout(spacing: Self.gap))
+        return inner {
             // Keyed by the pane, not the paper: two panes of one paper are
             // two readers, each with its own place in the document.
             pane(column.top).id(column.top.id)
@@ -158,20 +168,35 @@ struct DockZoneOverlay: View {
     let target: DockTarget?
     /// The side-by-side panes' frames in the page's space.
     var frames: [UUID: CGRect] = [:]
+    /// The papers stand one over another (`SplitReaderView.turned`).
+    var turned = false
 
     var body: some View {
         GeometryReader { proxy in
             switch target {
             case let .zone(zone)?:
-                let rect = Self.rect(for: zone, in: proxy.size)
+                // One paper open: a column of two is the paper over the one
+                // dropped — the whole width, above or below.
+                let alone = frames.isEmpty
+                let stacking = alone && (zone == .topLeft || zone == .bottomLeft)
+                let rect = stacking
+                    ? Self.half(above: zone == .topLeft, in: proxy.size, turned: turned)
+                    : Self.rect(for: zone, in: proxy.size, turned: turned)
                 RoundedRectangle(cornerRadius: Corner.popover, style: .continuous)
                     .fill(Color.accentColor.opacity(0.12))
                     .overlay(
                         RoundedRectangle(cornerRadius: Corner.popover, style: .continuous)
                             .strokeBorder(Color.accentColor.opacity(0.8), lineWidth: 2)
                     )
-                    .overlay { label(zone == .left || zone == .topLeft || zone == .bottomLeft
-                                     ? L("왼쪽에 나란히", "Side by Side on the Left") : L("오른쪽에 나란히", "Side by Side on the Right")) }
+                    .overlay {
+                        let first = zone == .left || zone == .topLeft || zone == .bottomLeft
+                        label(stacking
+                              ? (turned ? (zone == .topLeft ? L("왼쪽에 나란히", "Side by Side on the Left") : L("오른쪽에 나란히", "Side by Side on the Right"))
+                                        : (zone == .topLeft ? L("위에 나란히", "Above") : L("아래에 나란히", "Below")))
+                              : turned
+                              ? (first ? L("위에 나란히", "Above") : L("아래에 나란히", "Below"))
+                              : (first ? L("왼쪽에 나란히", "Side by Side on the Left") : L("오른쪽에 나란히", "Side by Side on the Right")))
+                    }
                     .frame(width: rect.width, height: rect.height)
                     .position(x: rect.midX, y: rect.midY)
                     .animation(Motion.tap, value: zone)
@@ -204,7 +229,28 @@ struct DockZoneOverlay: View {
             .background(Capsule().fill(Color.accentColor.opacity(0.12)))
     }
 
-    static func rect(for zone: DockZone, in size: CGSize) -> CGRect {
+    /// A point or a rectangle with its axes swapped — the page area of a
+    /// tall window read as a wide one, where the zones are worked out.
+    static func swapped(_ point: CGPoint) -> CGPoint { CGPoint(x: point.y, y: point.x) }
+    static func swapped(_ size: CGSize) -> CGSize { CGSize(width: size.height, height: size.width) }
+    static func swapped(_ rect: CGRect) -> CGRect { CGRect(x: rect.minY, y: rect.minX, width: rect.height, height: rect.width) }
+
+    /// A paper over the other, or under it, with one open: the half of the
+    /// page — the left or right half, turned.
+    static func half(above: Bool, in size: CGSize, turned: Bool) -> CGRect {
+        let inset: CGFloat = 8
+        let wide = turned ? swapped(size) : size
+        let rect = CGRect(x: inset, y: above ? inset : wide.height / 2 + inset / 2,
+                          width: wide.width - inset * 2, height: wide.height / 2 - inset * 1.5)
+        return turned ? swapped(rect) : rect
+    }
+
+    static func rect(for zone: DockZone, in size: CGSize, turned: Bool = false) -> CGRect {
+        if turned { return swapped(wideRect(for: zone, in: swapped(size))) }
+        return wideRect(for: zone, in: size)
+    }
+
+    private static func wideRect(for zone: DockZone, in size: CGSize) -> CGRect {
         let inset: CGFloat = 8
         let w = size.width, h = size.height
         switch zone {
@@ -217,15 +263,26 @@ struct DockZoneOverlay: View {
         }
     }
 
-    /// The zone a point in the page area asks for: the outer quarter of the
-    /// width on either side, split into a top, a middle and a bottom. The
-    /// middle half of the width is no zone — a drop there does nothing, so a
-    /// drag that wanders over the page does not rearrange it.
-    static func zone(at point: CGPoint, in size: CGSize) -> DockZone? {
+    /// The zone a point in the page area asks for: the outer three tenths of
+    /// the width on either side, split into a top, a middle and a bottom; and
+    /// in the middle, a strip along the top and one along the foot — the
+    /// paper above or below the one open. The rest of the middle is no zone,
+    /// so a drag that wanders over the page does not rearrange it.
+    static func zone(at point: CGPoint, in size: CGSize, turned: Bool = false) -> DockZone? {
+        if turned { return wideZone(at: swapped(point), in: swapped(size)) }
+        return wideZone(at: point, in: size)
+    }
+
+    private static func wideZone(at point: CGPoint, in size: CGSize) -> DockZone? {
         guard size.width > 0, size.height > 0 else { return nil }
         let fx = point.x / size.width, fy = point.y / size.height
         let onLeft = fx < 0.3, onRight = fx > 0.7
-        guard onLeft || onRight else { return nil }
+        // Along the top or the foot, in the middle: over or under the paper.
+        if !onLeft, !onRight {
+            if fy < 0.22 { return .topLeft }
+            if fy > 0.78 { return .bottomLeft }
+            return nil
+        }
         if fy < 0.33 { return onLeft ? .topLeft : .topRight }
         if fy > 0.67 { return onLeft ? .bottomLeft : .bottomRight }
         return onLeft ? .left : .right
@@ -241,6 +298,8 @@ struct DockDropDelegate: DropDelegate {
     let size: () -> CGSize
     let arrangement: () -> SplitArrangement?
     let frames: () -> [UUID: CGRect]
+    /// The papers stand one over another (`SplitReaderView.turned`).
+    var turned: () -> Bool = { false }
     @Binding var target: DockTarget?
     /// A paper put at an edge — a new pane.
     let drop: (PaperTransfer, DockZone) -> Void
@@ -280,20 +339,24 @@ struct DockDropDelegate: DropDelegate {
     }
 
     private func aim(_ point: CGPoint) -> DockTarget? {
-        Self.target(at: point, in: size(), arrangement: arrangement(), frames: frames())
+        Self.target(at: point, in: size(), arrangement: arrangement(), frames: frames(), turned: turned())
     }
 
     /// One reader: the outer three tenths on either side make a new pane,
     /// the rest opens here. Side by side: a thin strip at either outer edge
     /// adds a pane (while there are fewer than four), and anywhere else is
     /// the pane under the pointer — its paper is replaced.
-    static func target(at point: CGPoint, in size: CGSize, arrangement: SplitArrangement?, frames: [UUID: CGRect]) -> DockTarget? {
+    static func target(at point: CGPoint, in size: CGSize, arrangement: SplitArrangement?, frames: [UUID: CGRect],
+                       turned: Bool = false) -> DockTarget? {
         guard size.width > 0, size.height > 0 else { return nil }
         guard let arrangement else {
-            if let zone = DockZoneOverlay.zone(at: point, in: size) { return .zone(zone) }
+            if let zone = DockZoneOverlay.zone(at: point, in: size, turned: turned) { return .zone(zone) }
             return .open(nil)
         }
-        let fx = point.x / size.width, fy = point.y / size.height
+        // Turned, the strips that add a pane are along the top and the foot.
+        let along = turned ? DockZoneOverlay.swapped(point) : point
+        let across = turned ? DockZoneOverlay.swapped(size) : size
+        let fx = along.x / across.width, fy = along.y / across.height
         if arrangement.panes.count < 4, fx < 0.1 || fx > 0.9 {
             let left = fx < 0.1
             if fy < 0.33 { return .zone(left ? .topLeft : .topRight) }

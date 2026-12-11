@@ -230,6 +230,67 @@ enum ReleaseNotes {
     /// is what makes changelogs go unread.
     static let releases: [Release] = [
         Release(
+            version: "1.1.3",
+            date: Text2("2026년 12월", "December 2026"),
+            note: Text2(
+                "모니터를 세우면 창도 세로로 서요. 라이브러리, 목록, 논문, 정보가 위에서 아래로 쌓이고, 칸마다 넓어진 폭을 써서 한눈에 보여요.",
+                "Turn your display upright and the window turns with it. The library, the list, the paper and the inspector stack top to bottom, and each uses the full width so you see it at a glance."
+            ),
+            added: [
+                Entry(
+                    Text2("세로로 선 창", "A window that stands tall"),
+                    Text2(
+                        "창이 넓이보다 높으면 칸이 위에서 아래로 쌓여요 — 라이브러리, 논문 목록, 논문, 정보 순서이고, 논문이 언제나 가장 길어요. 칸 사이를 끌면 높이가 바뀌고, 창을 다시 눕히면 원래 배치로 돌아가요.",
+                        "When the window is taller than it is wide, the panes stack: the library, the list, the paper and the inspector, with the paper always the tallest. Drag between them to change their heights. Turn the window back and the side-by-side layout returns."
+                    )
+                ),
+                Entry(
+                    Text2("세로 창의 라이브러리와 정보", "The library and inspector, across"),
+                    Text2(
+                        "세로 창에서는 라이브러리의 선반이 넓은 타일로 서요 — 탭으로 라이브러리·계획·슬립박스·컬렉션·태그를 고르고, 타일마다 이름과 수가 보여요. 정보는 Info·Marks·Notes·Tools 탭이 띠 머리로 내려오고, 개요·서지 정보·읽기·파일을 왼쪽에서 골라 이름과 값의 줄로 읽어요. 정보는 처음에 닫혀 있고 단축키로 열려요.",
+                        "In a tall window the library’s shelves are wide tiles: choose Library, Plans, Slip-Box, Collections or Tags in the tabs, and each tile shows its name and count. The inspector’s Info, Marks, Notes and Tools tabs move down into its band, and you choose Overview, Details, Reading or File at the left and read each as rows of names and values. The inspector starts closed and opens on its key."
+                    )
+                ),
+                Entry(
+                    Text2("정보에서 태그 만들기", "Make a tag in the inspector"),
+                    Text2(
+                        "정보의 태그 줄 끝에 «새 태그»가 있어요. 이름과 색을 고르면 태그가 생기고 보고 있는 논문에 바로 달려요.",
+                        "The inspector’s tags end with New Tag. Name it, pick a color, and the tag is made and put on the paper you are looking at."
+                    )
+                ),
+                Entry(
+                    Text2("논문 위아래로", "Papers above and below"),
+                    Text2(
+                        "논문 둘을 나란히 열면 세로 창에서는 위아래로 서요. 논문을 쪽의 위나 아래 가장자리에 놓아도 위아래로 열리고, «나란히 열기» 메뉴에도 «위에»·«아래에»가 있어요.",
+                        "Two papers side by side stand one above the other in a tall window. Drop a paper on the top or bottom edge of the page to open it above or below, or choose Top Half or Bottom Half from Open Side by Side."
+                    )
+                ),
+                Entry(
+                    Text2("계획 표의 열 너비", "Column widths in plans"),
+                    Text2(
+                        "표 머리의 열 사이를 끌면 그 열의 너비가 바뀌어요. 두 번 누르면 처음 너비로 돌아가고, 오른쪽 클릭 메뉴에서 한 번에 되돌려요.",
+                        "Drag between two columns in a table’s header to resize the column. Double-click to restore its width, or reset them all from the header’s menu."
+                    )
+                ),
+            ],
+            fixed: [
+                Entry(
+                    Text2("띄운 정보 창", "The floating inspector"),
+                    Text2(
+                        "다크 모드에서 띄운 정보 창의 유리가 어두워져서 글자가 또렷해요. 세로 창에서는 띄운 창도 가로로 길게 떠요.",
+                        "In Dark Mode the floating inspector’s glass is darker, so its words are clear. In a tall window it floats wide, like the band it came from."
+                    )
+                ),
+                Entry(
+                    Text2("세로 창의 «+»", "«+» in a tall window"),
+                    Text2(
+                        "칸을 더하는 «+»가 세로 창에서는 맨 아래 한 줄로 서요.",
+                        "In a tall window, the «+» that adds a pane is a row of its own under the panes."
+                    )
+                ),
+            ]
+        ),
+        Release(
             version: "1.1.2",
             date: Text2("2026년 11월", "November 2026"),
             note: Text2(

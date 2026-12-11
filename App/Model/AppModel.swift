@@ -59,6 +59,15 @@ public final class AppModel {
     #else
     public var showsInspector = false
     #endif
+    /// Whether the window stands taller than it is wide (`windowTurned`).
+    /// Observed: papers side by side turn on their side with it.
+    var windowStandsTall = false
+    /// Whether the panes stand as bands across the window right now
+    /// (`RootView.isStacked`) — the inspector's tabs move into its band.
+    var workspaceStacked = false
+    /// The inspector as the window had it the other way up: a wide window's
+    /// while it stands tall, a tall window's — closed, at first — while wide.
+    @ObservationIgnored var otherWayInspector: (shows: Bool, floats: Bool) = (false, false)
     /// The window's content panes, in order — one to four (`Workspace.swift`).
     var panes: [ContentPane] = AppModel.initialArrangement.panes
     /// The panes closed by their ×, the last one last — eight at most.
@@ -78,6 +87,10 @@ public final class AppModel {
     /// The floating inspector's place and size, from the top left of the
     /// panes' area.
     var floatingInspectorFrame: CGRect? = AppModel.initialArrangement.floatingFrame
+    /// The same, in a window that stands tall — where it lies across, as the
+    /// docked band does, and a column's frame would be the wrong shape. Kept
+    /// for the session only.
+    var tallFloatingInspectorFrame: CGRect?
     /// Read once, at launch.
     nonisolated private static let initialArrangement = AppModel.storedWindowArrangement()
 
@@ -284,6 +297,20 @@ public final class AppModel {
     /// outside would round off.
     public var inspectorWidth: Double = AppModel.storedWidth("inspectorWidth", default: 360) {
         didSet { UserDefaults.standard.set(inspectorWidth, forKey: "inspectorWidth") }
+    }
+
+    /// How tall the bands are in a window taller than it is wide, where the
+    /// panes stack (`WorkspaceStack`): the inspector above the paper, the
+    /// list and the sidebar below it. Kept apart from the widths — a column
+    /// 360 wide and a band 360 tall are not the same wish.
+    public var stackedInspectorHeight: Double = AppModel.storedWidth("stackedInspectorHeight", default: 220) {
+        didSet { UserDefaults.standard.set(stackedInspectorHeight, forKey: "stackedInspectorHeight") }
+    }
+    public var stackedPanesHeight: Double = AppModel.storedWidth("stackedPanesHeight", default: 348) {
+        didSet { UserDefaults.standard.set(stackedPanesHeight, forKey: "stackedPanesHeight") }
+    }
+    public var stackedSidebarHeight: Double = AppModel.storedWidth("stackedSidebarHeight", default: 166) {
+        didSet { UserDefaults.standard.set(stackedSidebarHeight, forKey: "stackedSidebarHeight") }
     }
 
     /// The keys that open and close the panes.

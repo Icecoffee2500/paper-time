@@ -490,6 +490,9 @@ struct PaneZoneOverlay: View {
 struct PlusColumn: View {
     static let width: CGFloat = 22
     let model: LibraryModel
+    /// A row across the window rather than a column at the end of one — in
+    /// a window that stands tall, where the panes are bands.
+    var across = false
     @Environment(AppModel.self) private var app
     @State private var hovering = false
     @State private var targeted = false
@@ -499,9 +502,9 @@ struct PlusColumn: View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         let lit = hovering || targeted
         Color.clear
-            .frame(width: Self.width)
-            .frame(maxHeight: .infinity)
-            .overlay(alignment: .trailing) {
+            .frame(width: across ? nil : Self.width, height: across ? Self.width : nil)
+            .frame(maxWidth: across ? .infinity : nil, maxHeight: across ? nil : .infinity)
+            .overlay(alignment: across ? .top : .trailing) {
                 // Wider under the pointer, into the gap beside it — so the
                 // panes do not move when the pointer passes.
                 shape
@@ -513,7 +516,8 @@ struct PlusColumn: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(lit ? Color.accentColor : Color.secondary)
                     }
-                    .frame(width: lit ? Self.width + 8 : Self.width)
+                    .frame(width: across ? nil : (lit ? Self.width + 8 : Self.width),
+                           height: across ? (lit ? Self.width + 8 : Self.width) : nil)
                     .animation(Motion.tap, value: lit)
             }
             .contentShape(.rect)
@@ -779,19 +783,24 @@ struct FloatingInspector<Content: View>: View {
     let hasPaper: Bool
     @ViewBuilder let content: () -> Content
     @Environment(AppModel.self) private var app
+    @Environment(\.colorScheme) private var scheme
     /// Where it is while a hand moves it; written down when the hand lets go.
     @State private var moving: CGRect?
     @State private var start: CGRect?
 
     static var size: CGSize { CGSize(width: 340, height: 560) }
     private static var margin: CGFloat { 12 }
-    private static var least: CGSize { CGSize(width: 290, height: 300) }
+    /// In a window that stands tall the card lies across, the way the
+    /// docked band does, and is drawn the band's way inside («세로 모드에서는
+    /// 이 플로팅 창도 바뀐 레이아웃에 맞게… 가로가 길게끔», 2026-12-11).
+    private var across: Bool { app.windowStandsTall }
+    private var least: CGSize { across ? CGSize(width: 640, height: 170) : CGSize(width: 290, height: 300) }
 
     /// Inside the room, whatever it was asked to be.
     private func kept(_ rect: CGRect) -> CGRect {
         let m = Self.margin
-        let width = min(max(rect.width, Self.least.width), max(container.width - m * 2, Self.least.width))
-        let height = min(max(rect.height, Self.least.height), max(container.height - m * 2, Self.least.height))
+        let width = min(max(rect.width, least.width), max(container.width - m * 2, least.width))
+        let height = min(max(rect.height, least.height), max(container.height - m * 2, least.height))
         let x = min(max(rect.minX, m), max(container.width - width - m, m))
         let y = min(max(rect.minY, m), max(container.height - height - m, m))
         return CGRect(x: x, y: y, width: width, height: height)
@@ -800,6 +809,13 @@ struct FloatingInspector<Content: View>: View {
     /// The first place it goes: the right, where it was docked — under the
     /// panes' heads, so the last pane's ⌄ and × stay in reach.
     private var first: CGRect {
+        if across {
+            // Over the foot of the window, where the band it came from was.
+            let width = min(container.width - Self.margin * 2, 900)
+            let height: CGFloat = 236
+            return CGRect(x: (container.width - width) / 2, y: container.height - height - Self.margin - 28,
+                          width: width, height: height)
+        }
         let top: CGFloat = 64
         return CGRect(x: container.width - Self.size.width - Self.margin, y: top,
                       width: Self.size.width, height: min(Self.size.height, container.height - top - Self.margin))
@@ -810,7 +826,7 @@ struct FloatingInspector<Content: View>: View {
     static var corner: CGFloat { 26 }
 
     var body: some View {
-        let frame = kept(moving ?? app.floatingInspectorFrame ?? first)
+        let frame = kept(moving ?? (across ? app.tallFloatingInspectorFrame : app.floatingInspectorFrame) ?? first)
         let shape = RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
         VStack(spacing: 0) {
             head(frame)
@@ -823,7 +839,14 @@ struct FloatingInspector<Content: View>: View {
         // which bends and tints what is behind it — the user asked for the
         // floating inspector to be glass the way iOS 27 is (2026-11-19).
         // Before 26, the material it was.
-        .background { FloatingGlass(cornerRadius: Self.corner) }
+        // In the dark the glass alone is a pale haze over a dark page, and
+        // pale words on a pale haze are hard to read («다크모드일 때는
+        // 검은색에 투명도가 있게», 2026-12-11): a wash of black over it, so
+        // the card is dark glass and the words stand on it.
+        .background {
+            FloatingGlass(cornerRadius: Self.corner)
+                .overlay(scheme == .dark ? Color.black.opacity(0.46) : Color.clear)
+        }
         .clipShape(shape)
         .overlay(alignment: .bottomTrailing) { grip(frame) }
         .shadow(color: .black.opacity(0.12), radius: 30, y: 12)
@@ -832,7 +855,11 @@ struct FloatingInspector<Content: View>: View {
 
     private func head(_ frame: CGRect) -> some View {
         HStack(spacing: 8) {
-            if hasPaper {
+            if hasPaper, across {
+                // The band's tabs, their corner measured from the card's.
+                BandTabs(tabs: InspectorTab.allCases.map { .init(item: $0, title: $0.label) }, selection: $inspectorTab,
+                         radius: min(Corner.inner(Self.corner, inset: Band.inset), Band.controlHeight / 2))
+            } else if hasPaper {
                 Picker(L("정보 패널", "Inspector"), selection: $inspectorTab) {
                     ForEach(InspectorTab.allCases) { tab in Text(tab.label).tag(tab) }
                 }
@@ -857,7 +884,7 @@ struct FloatingInspector<Content: View>: View {
                 }
                 .buttonStyle(.glass)
                 .controlSize(.small)
-                .help(L("창 오른쪽에 붙이기", "Dock at the window’s right"))
+                .help(across ? L("창 아래에 붙이기", "Dock at the window’s foot") : L("창 오른쪽에 붙이기", "Dock at the window’s right"))
                 Button {
                     app.hideInspector()
                 } label: {
@@ -882,14 +909,14 @@ struct FloatingInspector<Content: View>: View {
                 }
                 .buttonStyle(.plain)
                 .pressable(cornerRadius: 11)
-                .help(L("창 오른쪽에 붙이기", "Dock at the window’s right"))
+                .help(across ? L("창 아래에 붙이기", "Dock at the window’s foot") : L("창 오른쪽에 붙이기", "Dock at the window’s right"))
                 PaneCloseButton { app.hideInspector() }
                     .help(L("정보 패널 숨기기", "Hide the Inspector"))
             }
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 12)
-        .padding(.top, 6)
+        .padding(.leading, across ? Band.inset : 14)
+        .padding(.trailing, across ? Band.inset + 2 : 12)
+        .padding(.top, across ? 2 : 6)
         .frame(height: 46)
         .contentShape(.rect)
         .gesture(
@@ -927,7 +954,9 @@ struct FloatingInspector<Content: View>: View {
     }
 
     private func settle() {
-        if let moving { app.setFloatingInspectorFrame(moving) }
+        if let moving {
+            if across { app.tallFloatingInspectorFrame = moving } else { app.setFloatingInspectorFrame(moving) }
+        }
         moving = nil
         start = nil
     }

@@ -150,6 +150,12 @@ struct LibraryWindow: View {
     /// How much room the window has, so a column can be dragged as wide as
     /// there is room for rather than as wide as a number written here.
     @State private var windowWidth: CGFloat = 1200
+    @State private var windowHeight: CGFloat = 800
+    /// Whether the window is taller than it is wide — a monitor on its side
+    /// — and the panes stack rather than stand in a row (`WorkspaceStack`).
+    /// With a little give either way, so a window dragged near square does
+    /// not flicker between the two.
+    @State private var portrait = false
     /// The paper a passage link opened, shown where the notes list was.
     @State private var slipBoxPaperID: UUID?
     /// The list pane opened only to hold a paper opened from a note or a
@@ -488,6 +494,7 @@ struct LibraryWindow: View {
     /// the inspector gives way rather than the window growing past the
     /// screen.
     private var inspectorShownWidth: CGFloat {
+        if isStacked { return windowWidth }
         var others = Pane.pageFloor + (showsPlusColumn ? PlusColumn.width + Column.gap : 0)
         if app.isSidebarVisible { others += app.sidebarWidth + Column.gap }
         return min(app.inspectorWidth, max(240, windowWidth - others - Column.gap))
@@ -507,6 +514,43 @@ struct LibraryWindow: View {
         if showsPlusColumn { room -= PlusColumn.width + Column.gap }
         if dockedInspectorShown { room -= inspectorShownWidth + Column.gap }
         return max(room, 0)
+    }
+
+    /// The panes under the paper in a stacked window: every one showing but
+    /// the page, in the row's order.
+    private func bandPanes(_ shown: [ContentPane]) -> [ContentPane] {
+        shown.filter { $0.content != .page }
+    }
+
+    /// Whether the panes stack: the window is taller than wide, the paper
+    /// shows, and something else does too — the paper alone is the same
+    /// either way.
+    private var isStacked: Bool {
+        let shown = shownPanes
+        return portrait && shown.contains { $0.content == .page }
+            && (shown.count > 1 || app.isSidebarVisible || dockedInspectorShown)
+    }
+
+    /// The bands' heights in a stacked window.
+    private func stackedBands(_ shown: [ContentPane]) -> StackedBands {
+        StackedBands(wanted: [
+            .inspector: dockedInspectorShown ? app.stackedInspectorHeight : 0,
+            .panes: bandPanes(shown).isEmpty ? 0 : app.stackedPanesHeight,
+            .sidebar: app.isSidebarVisible ? app.stackedSidebarHeight : 0,
+        ], fixed: [.plus: showsPlusColumn ? PlusColumn.width : 0], height: windowHeight)
+    }
+
+    /// The gap that resizes a band, held at the height it shows.
+    @ViewBuilder
+    private func rowGap(_ band: WorkspaceBand, bands: StackedBands, stored: ReferenceWritableKeyPath<AppModel, Double>) -> some View {
+        if bands.height(band) > 0 {
+            RowDivider(
+                height: Binding(get: { Double(bands.height(band)) }, set: { [app] in app[keyPath: stored] = $0 }),
+                range: bands.range(of: band),
+                resizes: band == .inspector ? .bottom : .top
+            )
+            .workspacePiece(band, rowGap: true)
+        }
     }
 
     /// What a pane would like, before the room has its say.
@@ -554,7 +598,7 @@ struct LibraryWindow: View {
     /// the paper 270 points). And nothing is ever laid out wider than the
     /// room: widths that added up past the window made SwiftUI widen the
     /// window past the screen, and a zoom then fought it until AppKit gave up.
-    private func layout(_ shown: [ContentPane]) -> PaneLayout {
+    private func layout(_ shown: [ContentPane], room paneRoom: CGFloat) -> PaneLayout {
         let filler = (shown.first { $0.content == .page } ?? shown.first { $0.content == .list } ?? shown.last)?.id
         let fillerIsPage = shown.first { $0.id == filler }?.content == .page
         let room = paneRoom - Column.gap * CGFloat(max(shown.count - 1, 0))
@@ -646,7 +690,7 @@ struct LibraryWindow: View {
     /// One pane in the row: its gap, its content, its panel — or, held out
     /// of sight, the same at no width.
     @ViewBuilder
-    private func paneSlot(_ pane: ContentPane, shown: [ContentPane], layout: PaneLayout) -> some View {
+    private func paneSlot(_ pane: ContentPane, shown: [ContentPane], layout: PaneLayout, holdsFiller: Bool = true) -> some View {
         let index = shown.firstIndex { $0.id == pane.id }
         let displayed = index != nil
         let isFiller = displayed && pane.id == layout.filler
@@ -664,7 +708,7 @@ struct LibraryWindow: View {
                 // Content that will not go narrower is cut at its far edge,
                 // so the start of every row is what stays. The filler is held
                 // at its width while the panes move (`heldFillerWidth`).
-                .frame(width: isFiller ? app.heldFillerWidth : (displayed ? fixed : held), alignment: .leading)
+                .frame(width: isFiller ? (holdsFiller ? app.heldFillerWidth : nil) : (displayed ? fixed : held), alignment: .leading)
                 .frame(width: isFiller ? nil : (displayed ? fixed : 0), alignment: .leading)
                 // The filler takes the room it is given and never more: what
                 // it would like is not counted towards the window's minimum.
@@ -682,7 +726,7 @@ struct LibraryWindow: View {
                     paneFrames.frames[pane.id] = displayed ? frame : nil
                     // The filler's width for the next motion to hold — read
                     // only while nothing is moving.
-                    if isFiller, displayed, app.heldFillerWidth == nil, frame.width > 1 { app.fillerWidth = frame.width }
+                    if isFiller, holdsFiller, displayed, app.heldFillerWidth == nil, frame.width > 1 { app.fillerWidth = frame.width }
                     // Not while the panes move: this is state, and written on
                     // every frame of the motion it laid the whole window out
                     // again on every frame (`movingPanes`).
@@ -751,36 +795,86 @@ struct LibraryWindow: View {
         app.ensurePagePane(after: pane)
     }
 
-    /// The inspector, standing at the right of the panes.
-    private var dockedInspector: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Spacer(minLength: 0)
-                Button {
-                    app.setInspectorFloats(true)
-                } label: {
-                    Label(L("띄우기", "Float"), systemImage: "macwindow.on.rectangle")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 9)
-                        .frame(height: 22)
-                        .background(Capsule().fill(Color.primary.opacity(0.06)))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .pressable(cornerRadius: 11)
-                .help(L("창 위에 띄워서 보기 — 칸을 넓게 써요", "Float over the window, and give the panes the room"))
-                PaneCloseButton { app.hideInspector() }
-                    .help(L("정보 패널 숨기기", "Hide the Inspector"))
+    /// The inspector, standing at the right of the panes — or, in a window
+    /// that stands tall, a band across its foot. Across, the band has a head
+    /// of its own: the tabs that were in the window's toolbar (far from a
+    /// band at the foot — «상단 바에 있으니까 사용자 경험이 안좋아»), filling
+    /// the head the way a window's tabs fill its width, and its two buttons.
+    /// Every corner in the head is measured from the band's (`Band`).
+    private func dockedInspector(stacked: Bool) -> some View {
+        let help = (float: L("창 위에 띄워서 보기 — 칸을 넓게 써요", "Float over the window, and give the panes the room"),
+                    hide: L("정보 패널 숨기기", "Hide the Inspector"))
+        let buttons = HStack(spacing: 6) {
+            Button {
+                app.setInspectorFloats(true)
+            } label: {
+                Label(L("띄우기", "Float"), systemImage: "macwindow.on.rectangle")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 9)
+                    .frame(height: 22)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    .contentShape(Capsule())
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .padding(.bottom, 2)
+            .buttonStyle(.plain)
+            .pressable(cornerRadius: 11)
+            .help(help.float)
+            PaneCloseButton { app.hideInspector() }
+                .help(help.hide)
+        }
+        return VStack(spacing: 0) {
+            if stacked {
+                HStack(spacing: 6) {
+                    if model.selectedPaper != nil {
+                        BandTabs(tabs: InspectorTab.allCases.map { .init(item: $0, title: $0.label) }, selection: $inspectorTab)
+                            .help(L("정보 패널에 보일 것", "What the inspector shows"))
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                    Button {
+                        app.setInspectorFloats(true)
+                    } label: {
+                        Label(L("띄우기", "Float"), systemImage: "macwindow.on.rectangle")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12)
+                            .frame(height: Band.controlHeight)
+                            .background(RoundedRectangle(cornerRadius: Band.controlRadius, style: .continuous).fill(Band.ground))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .pressable(cornerRadius: Band.controlRadius)
+                    .help(help.float)
+                    Button {
+                        app.hideInspector()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: Band.controlHeight, height: Band.controlHeight)
+                            .background(RoundedRectangle(cornerRadius: Band.controlRadius, style: .continuous).fill(Band.ground))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .pressable(cornerRadius: Band.controlRadius)
+                    .help(help.hide)
+                    .accessibilityLabel(help.hide)
+                }
+                .padding(.horizontal, Band.inset)
+                .padding(.top, Band.inset)
+                .padding(.bottom, 6)
+            } else {
+                HStack { Spacer(minLength: 0); buttons }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+                    .padding(.bottom, 2)
+            }
             // Not drawn while it is closed or floating: held in the row at
             // no width, it was still laid out — its form measured whole —
             // every time the paper changed, for nobody (`--papertime-perf`).
             if dockedInspectorShown {
                 InspectorView(model: model, configuration: configuration, link: link, inspectorTab: $inspectorTab)
+                    .environment(\.inspectorAcross, stacked)
             } else {
                 Color.clear
             }
@@ -790,9 +884,16 @@ struct LibraryWindow: View {
     private var macColumns: some View {
         @Bindable var app = app
         let shown = shownPanes
-        let layout = layout(shown)
+        let stacked = isStacked
+        let layout = layout(shown, room: paneRoom)
+        // Stacked: the paper alone in its band, the other panes sharing the
+        // band under it at the window's whole width.
+        let band = bandPanes(shown)
+        let bandLayout = self.layout(band, room: windowWidth)
+        let pageLayout = PaneLayout(widths: [:], filler: ContentPane.pageID, tableCap: nil, slack: 0)
+        let bands = stacked ? stackedBands(shown) : StackedBands()
 
-        return HStack(spacing: 0) {
+        return WorkspaceStack(stacked: stacked, bands: bands) {
             // Two frames, and the inner one never moves. A column closing by
             // width drags its content's width with it, and the content here is
             // a `List` — an `NSTableView` that re-lays out every row on every
@@ -802,59 +903,110 @@ struct LibraryWindow: View {
             // On the ground, not on a panel — the way the Settings window's
             // sidebar sits beside its page. The list of places is chrome;
             // the panels are for the things you read.
+            // Stacked, it is the top band, as wide as the window, and its
+            // shelves stand across it in groups (`LibrarySidebar.shelvesAcross`).
             sidebarColumn
-                .frame(width: app.sidebarWidth)
-                .frame(width: app.isSidebarVisible ? app.sidebarWidth : 0, alignment: .leading)
+                .environment(\.shelvesAcross, stacked)
+                .frame(width: stacked ? nil : app.sidebarWidth)
+                .frame(width: stacked ? nil : (app.isSidebarVisible ? app.sidebarWidth : 0), alignment: .leading)
+                .frame(maxWidth: stacked ? .infinity : nil)
                 .clipShape(Column.shape)
                 .opacity(app.isSidebarVisible ? 1 : 0)
                 .clipped()
+                .allowsHitTesting(app.isSidebarVisible)
+                .workspacePiece(.sidebar, fills: stacked)
 
-            if app.isSidebarVisible {
+            if app.isSidebarVisible, !stacked {
                 ColumnDivider(width: $app.sidebarWidth, range: 200...max(200, app.sidebarWidth + Double(layout.slack)))
+                    .workspacePiece(.sidebar)
             }
 
             // The content panes, one to four, and the ones held out of sight.
+            // One call whichever way the window stands, so turning it moves
+            // the reader rather than building it again: a branch per layout
+            // would be a different view to SwiftUI.
             ForEach(rowPanes(shown)) { pane in
-                paneSlot(pane, shown: shown, layout: layout)
+                let isPage = stacked && pane.content == .page
+                let row = !stacked ? shown : (isPage ? [pane] : band)
+                let rowLayout = !stacked ? layout : (isPage ? pageLayout : bandLayout)
+                paneSlot(pane, shown: row, layout: rowLayout, holdsFiller: !stacked || isPage)
+                    .workspacePiece(isPage ? .page : .panes, fills: pane.id == rowLayout.filler && row.contains(pane))
             }
 
             // At the end of the row while there is room for another pane: a
-            // pane closed is never a pane lost.
+            // pane closed is never a pane lost. Stacked, a row of its own
+            // under the paper, as wide as the window (2026-12-11: «세로모드면
+            // 저 "+" 표시도 행에 껴있어야지»).
             if showsPlusColumn {
-                Color.clear.frame(width: Column.gap)
-                PlusColumn(model: model)
+                if !stacked {
+                    Color.clear.frame(width: Column.gap)
+                        .workspacePiece(.panes)
+                }
+                PlusColumn(model: model, across: stacked)
                     .transition(.opacity)
+                    .workspacePiece(stacked ? .plus : .panes, fills: stacked)
             }
 
-            if dockedInspectorShown {
+            if dockedInspectorShown, !stacked {
                 ColumnDivider(
                     width: $app.inspectorWidth,
                     range: 280...max(280, Double(inspectorShownWidth + layout.slack)),
                     resizes: .trailing
                 )
+                .workspacePiece(.inspector)
             }
             // Closed by width, so it slides rather than blinking in and out —
             // and revealed rather than squeezed: narrowing the column narrowed
             // the form inside it, which re-wrapped every label on every frame.
-            dockedInspector
-                .frame(width: inspectorShownWidth)
-                .frame(width: dockedInspectorShown ? inspectorShownWidth : 0, alignment: .trailing)
+            // Stacked, it is the band over the paper.
+            dockedInspector(stacked: stacked)
+                .frame(width: stacked ? nil : inspectorShownWidth)
+                .frame(width: stacked ? nil : (dockedInspectorShown ? inspectorShownWidth : 0), alignment: .trailing)
+                .frame(maxWidth: stacked ? .infinity : nil)
                 .columnPanel()
                 .opacity(dockedInspectorShown ? 1 : 0)
                 .clipped()
                 .allowsHitTesting(dockedInspectorShown)
+                .workspacePiece(.inspector, fills: stacked)
+
+            // The gaps between the bands, which resize them.
+            if stacked {
+                rowGap(.inspector, bands: bands, stored: \.stackedInspectorHeight)
+                rowGap(.panes, bands: bands, stored: \.stackedPanesHeight)
+                rowGap(.sidebar, bands: bands, stored: \.stackedSidebarHeight)
+            }
         }
         // The width the window offers, not the width the columns ask for:
         // measured on a frame that takes the offer, so a column that asks
         // for too much cannot feed its own answer back in as room.
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         // Rounded, and that is the point: a drag on the window's edge reports
         // a new width sixty times a second, and every one of them was a
         // change of state that rebuilt the whole column stack. Rounded down:
         // the columns are laid out against it, and rounding up promised them
         // room the window does not have.
-        .onGeometryChange(for: CGFloat.self) { ($0.size.width / 24).rounded(.down) * 24 } action: {
-            windowWidth = $0
+        .onChange(of: stacked, initial: true) { _, now in
+            if app.workspaceStacked != now { app.workspaceStacked = now }
+        }
+        .onGeometryChange(for: CGSize.self) {
+            CGSize(width: ($0.size.width / 24).rounded(.down) * 24, height: ($0.size.height / 24).rounded(.down) * 24)
+        } action: { size in
+            windowWidth = size.width
+            windowHeight = size.height
+            if Boot.isSet("PAPERTIME_TRACE_STACK") {
+                FileHandle.standardError.write(Data("stack: room \(Int(size.width))x\(Int(size.height)) portrait \(portrait)\n".utf8))
+            }
+            // Taller than wide, with a little give either way.
+            let turned = portrait ? size.height > size.width * 0.96 : size.height > size.width * 1.04
+            if turned != portrait {
+                withAnimation(Motion.surface) {
+                    portrait = turned
+                    // Each way the window stands keeps its own inspector:
+                    // tall, it starts closed (2026-12-11: «기본적으로 세로
+                    // 모드에서는 info 창은 없애놓자») and opens on its key.
+                    app.windowTurned(tall: turned)
+                }
+            }
         }
         // The inspector, floating: over the panes, which have its room back —
         // so with four panes it is still one press away.
@@ -863,6 +1015,7 @@ struct LibraryWindow: View {
                 GeometryReader { proxy in
                     FloatingInspector(container: proxy.size, inspectorTab: $inspectorTab, hasPaper: model.selectedPaper != nil) {
                         InspectorView(model: model, configuration: configuration, link: link, inspectorTab: $inspectorTab)
+                            .environment(\.inspectorAcross, app.windowStandsTall)
                     }
                 }
                 .transition(.opacity)
@@ -1559,8 +1712,9 @@ struct LibraryWindow: View {
         // which read as the buttons having been taken away. A segmented picker
         // is also what a Mac uses for this, where the column had a bespoke one.
         ToolbarItem(id: "inspector-tab", placement: .primaryAction) {
-            // Docked; floating, the picker is in the panel's own head.
-            if app.showsInspector, !app.inspectorFloats, model.selectedPaper != nil {
+            // Docked; floating, the picker is in the panel's own head, and
+            // across a tall window, in the band's (`dockedInspector`).
+            if app.showsInspector, !app.inspectorFloats, !app.workspaceStacked, model.selectedPaper != nil {
                 Picker(L("정보 패널", "Inspector"), selection: $inspectorTab) {
                     ForEach(InspectorTab.allCases) { tab in
                         Text(tab.label).tag(tab)
@@ -1943,7 +2097,7 @@ struct PaperDetailColumn: View {
             // A paper dragged here from the list, or from another pane's title,
             // is put where it was dropped: a half of the page area, or a
             // quarter of it — the way a window tiles when dragged to an edge.
-            .overlay { DockZoneOverlay(target: dockTarget, frames: app.splitPaneFrames) }
+            .overlay { DockZoneOverlay(target: dockTarget, frames: app.splitPaneFrames, turned: app.windowStandsTall) }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { pageSize = $0 }
             // The open papers, the way the contents come: a key brings the
             // list up over the page, a choice or Escape puts it away.
@@ -1965,6 +2119,7 @@ struct PaperDetailColumn: View {
                 size: { pageSize },
                 arrangement: { app.split },
                 frames: { app.splitPaneFrames },
+                turned: { [app] in app.windowStandsTall },
                 target: $dockTarget,
                 drop: { transfer, zone in app.dock(transfer.id, at: zone, in: model, movingPane: transfer.pane) },
                 open: { transfer, pane in app.open(transfer.id, inPane: pane, moving: transfer.pane, model: model) }

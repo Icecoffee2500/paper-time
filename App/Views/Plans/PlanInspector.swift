@@ -16,15 +16,45 @@ struct PlanInspectorSections: View {
     @State private var linkText = ""
     @State private var message: String?
     @State private var dropping = false
+    /// Which of the two it draws: both, down a column; across a band, each
+    /// in a column of its own.
+    var part: Part = .all
+    enum Part { case all, plan, materials }
+    @Environment(\.inspectorAcross) private var across
 
     var body: some View {
-        Section(L("계획", "Plan")) {
+        if part != .materials { plan }
+        if part != .plan { materials }
+    }
+
+    /// A section of a form — or, across a band, a small heading over plain
+    /// rows: a band has no form to draw cards in.
+    @ViewBuilder
+    private func block<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        if across {
+            VStack(alignment: .leading, spacing: 8) {
+                BandCaption(title)
+                content()
+            }
+            .labeledContentStyle(BandRowStyle(labelWidth: 48))
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        } else {
+            Section(title) { content() }
+        }
+    }
+
+    private var plan: some View {
+        block(L("계획", "Plan")) {
             LabeledContent(L("읽을 날", "Read On")) {
                 let behind = model.isBehind(paper)
                 let text = paper.schedule.map { PlanText.full($0) + (behind ? L(" · 밀림", " · Overdue") : "") } ?? L("정하기", "Set Date")
                 let style: PlanText.ChipStyle = paper.schedule == nil ? .none : behind ? .behind : paper.schedule == model.today ? .today : .plain
                 Button { showsDay = true } label: { DayChipLabel(text: text, style: style) }
                     .buttonStyle(.plain)
+                    // Across a band the rows' values share a left edge: a
+                    // chip with no ground is words, and starts where the
+                    // words of the rows under it start.
+                    .padding(.leading, across && (style == .none || style == .plain) ? -8 : 0)
                     .popover(isPresented: $showsDay, arrowEdge: .bottom) {
                         DayPicker(today: model.today, current: paper.schedule) { day in
                             showsDay = false
@@ -34,8 +64,11 @@ struct PlanInspectorSections: View {
             }
             LabeledContent(L("계획", "Plan")) {
                 let plans = model.plans(containing: paper.id)
-                VStack(alignment: .trailing, spacing: 3) {
-                    if plans.isEmpty {
+                VStack(alignment: across ? .leading : .trailing, spacing: 3) {
+                    // In a column «없음» sits over the menu at the row's end;
+                    // across, the menu says it — two lines for nothing were
+                    // two left edges («위치가 이상한 것»).
+                    if plans.isEmpty, !across {
                         Text(L("없음", "None")).foregroundStyle(.tertiary)
                     }
                     ForEach(plans) { plan in
@@ -49,16 +82,39 @@ struct PlanInspectorSections: View {
                         .help(L("이 계획 보기", "Show this plan"))
                     }
                     let others = model.plans.filter { !$0.contains(paper.id) }
-                    Menu(L("계획에 넣기", "Add to Plan")) {
+                    if across {
+                        Menu {
                         ForEach(others) { plan in
                             Button(plan.name) { Task { await model.addToPlan(plan.id, papers: [paper.id]) } }
                         }
                         if !others.isEmpty { Divider() }
                         Button(L("새 계획…", "New Plan…")) { app.planning.sheet = .new(name: "", papers: [paper.id]) }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(L("계획에 넣기", "Add to Plan"))
+                                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                            }
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .frame(height: 22)
+                            .contentShape(Rectangle())
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                    } else {
+                        Menu(L("계획에 넣기", "Add to Plan")) {
+                        ForEach(others) { plan in
+                            Button(plan.name) { Task { await model.addToPlan(plan.id, papers: [paper.id]) } }
+                        }
+                        if !others.isEmpty { Divider() }
+                        Button(L("새 계획…", "New Plan…")) { app.planning.sheet = .new(name: "", papers: [paper.id]) }
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .font(.caption)
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .font(.caption)
                 }
             }
             LabeledContent(L("진행", "Progress")) {
@@ -67,7 +123,17 @@ struct PlanInspectorSections: View {
             }
         }
 
-        Section {
+    }
+
+    private var materialsFooter: some View {
+        Text(L("파일을 여기로 끌어다 놓으면 PDF 옆에 복사해서 붙여요. PDF는 보충 자료가 돼요.",
+                   "Drop files here to copy them beside the PDF. A PDF becomes a supplement."))
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+    }
+
+    @ViewBuilder
+    private var materialRows: some View {
             if let address = model.paperLink(of: paper) {
                 MaterialRow(kind: .paper, title: MaterialLink.title(ofAddress: address),
                             detail: L("논문 · 서지에서 저절로", "Paper · From the record"),
@@ -110,13 +176,26 @@ struct PlanInspectorSections: View {
                     Text(line).font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
-        } header: {
-            Text(L("자료", "Materials"))
-        } footer: {
-            Text(L("파일을 여기로 끌어다 놓으면 PDF 옆에 복사해서 붙여요. PDF는 보충 자료가 돼요.",
-                   "Drop files here to copy them beside the PDF. A PDF becomes a supplement."))
-                .font(.caption)
-                .foregroundStyle(.tertiary)
+    }
+
+    private var materials: some View {
+        Group {
+            if across {
+                VStack(alignment: .leading, spacing: 8) {
+                    BandCaption(L("자료", "Materials"))
+                    materialRows
+                    materialsFooter.fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            } else {
+                Section {
+                    materialRows
+                } header: {
+                    Text(L("자료", "Materials"))
+                } footer: {
+                    materialsFooter
+                }
+            }
         }
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter(\.isFileURL)

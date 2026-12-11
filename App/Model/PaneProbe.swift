@@ -95,7 +95,8 @@ enum PaneProbe {
     static func run(app: AppModel, model: LibraryModel) async {
         guard Boot.setting("PAPERTIME_LIBRARY") != nil else { return }
         let asked = ["PAPERTIME_PANES", "PAPERTIME_PANE_DROP", "PAPERTIME_SPLIT_DROP", "PAPERTIME_PANE_CLOSE", "PAPERTIME_PANE_SELECT",
-                     "PAPERTIME_PANE_HOVER", "PAPERTIME_INSPECTOR_FLOAT", "PAPERTIME_PANE_MENU", "PAPERTIME_PANE_REPORT"]
+                     "PAPERTIME_PANE_HOVER", "PAPERTIME_INSPECTOR_FLOAT", "PAPERTIME_PANE_MENU", "PAPERTIME_PANE_REPORT",
+                     "PAPERTIME_PANE_HIDE", "PAPERTIME_PANE_SHOW"]
             .contains { Boot.setting($0) != nil }
         guard asked else { return }
         if let spec = Boot.setting("PAPERTIME_PANES") {
@@ -107,6 +108,22 @@ enum PaneProbe {
             try? await Task.sleep(for: .seconds(2.5))
             report(app, model, "settled")
             shoot("start")
+            // `--papertime-pane-hide=sidebar,inspector`: closed the way their
+            // keys close them, motion and all.
+            for what in (Boot.setting("PAPERTIME_PANE_HIDE") ?? "").split(separator: ",") {
+                switch what {
+                case "sidebar": if app.isSidebarVisible { app.toggleSidebar() }
+                case "inspector": app.hideInspector()
+                default: say("pane probe: cannot hide \(what)")
+                }
+                say("pane probe: hid \(what)")
+            }
+            // `--papertime-pane-show=inspector`: docked, the way its key
+            // brings it back.
+            if Boot.setting("PAPERTIME_PANE_SHOW") == "inspector", !app.showsInspector {
+                app.showInspector(floating: false)
+                say("pane probe: showed the inspector")
+            }
             for step in (Boot.setting("PAPERTIME_PANE_DROP") ?? "").split(separator: ";") {
                 let parts = step.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
                 guard parts.count == 3, let index = Int(parts[1]), app.panes.indices.contains(index) else {
