@@ -145,6 +145,8 @@ formatCenter.setDoor(() => {
 shell.inspector = buildInspector({
   editMeta: (id, patch) => void editMeta(id, patch),
   editState: (id, patch) => void editState(id, patch),
+  newTag: (id) => void newTag(id),
+  setTab: (tab) => setInspectorTab(tab),
   reveal: (id) => void call('paper:reveal', { id }),
   rename: renamePaper,
   copyKey: (id) => void copyKey(id),

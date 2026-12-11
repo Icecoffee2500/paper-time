@@ -12,15 +12,17 @@ import { closeOpenPapers } from './ui/openPapers.js'
 import { toast } from './ui/toolbar.js'
 import { L } from '../shared/lang.js'
 import {
-  READER_PANE_DRAG_TYPE, carriesPapers, dockTarget, draggedPapers, zoneRect, zoneSide, type DockTarget, type Rect,
+  READER_PANE_DRAG_TYPE, carriesPapers, dockTarget, draggedPapers, zoneFrame, zonePlace, type DockTarget, type Rect,
 } from '../shared/split.js'
 
 /**
  * A paper dragged over the page — a row of a list, a side-by-side pane's
  * title, a row of the popup — lights where it would go (the Mac's
  * `DockDropDelegate.target`, 2026-11-18). With one reader, a half or a
- * quarter at either side puts it beside, and the middle opens it here in
- * place of the paper shown. With papers side by side, a thin strip at
+ * quarter at either side puts it beside, the middle of the top or the foot
+ * puts it above or below (1.1.3), and the rest of the middle opens it here
+ * in place of the paper shown. In a window that stands tall (`store.tall`)
+ * all of it is read with the axes swapped, as the panes are drawn. With papers side by side, a thin strip at
  * either edge adds a pane while there are fewer than four, and anywhere
  * else is the pane under the pointer: its paper is replaced — or, dragged
  * by another pane's title, the two trade places.
@@ -28,6 +30,14 @@ import {
 let litTarget = ''
 const words = el('span', { class: 'dock-zone-words' })
 dockZone.append(words)
+
+/** What a zone says (the Mac's `DockZoneOverlay.label`). */
+const PLACE_WORDS = () => ({
+  left: L('왼쪽에 나란히', 'Side by Side on the Left'),
+  right: L('오른쪽에 나란히', 'Side by Side on the Right'),
+  above: L('위에 나란히', 'Above'),
+  below: L('아래에 나란히', 'Below'),
+})
 
 /** The side-by-side panes' boxes, in the page's own coordinates. */
 function paneFrames(): Record<string, Rect> {
@@ -52,10 +62,13 @@ function light(target: DockTarget | null, frames: Record<string, Rect>) {
   const size = { width: pageArea.clientWidth, height: pageArea.clientHeight }
   let rect: Rect
   if (target.kind === 'zone') {
-    rect = zoneRect(target.zone, size)
-    words.textContent = zoneSide(target.zone) === 'left'
-      ? L('왼쪽에 나란히', 'Side by Side on the Left')
-      : L('오른쪽에 나란히', 'Side by Side on the Right')
+    // One paper open: a column of two is the paper over the one dropped —
+    // a half of the page. And in a window that stands tall the whole
+    // arrangement is drawn on its side, so the zones and their words turn.
+    const alone = !store.split
+    rect = zoneFrame(target.zone, size, alone, store.tall)
+    words.textContent = PLACE_WORDS()[zonePlace(target.zone, alone, store.tall)]
+    dockZone.dataset.place = zonePlace(target.zone, alone, store.tall)
   } else {
     const frame = target.pane ? frames[target.pane] : undefined
     rect = frame
@@ -63,6 +76,7 @@ function light(target: DockTarget | null, frames: Record<string, Rect>) {
       : { x: size.width * 0.3 + 4, y: 8, width: size.width * 0.4 - 8, height: size.height - 16 }
     words.textContent = target.pane ? L('이 칸에 열기', 'Open in This Pane') : L('여기에 열기', 'Open Here')
   }
+  if (target.kind !== 'zone') delete dockZone.dataset.place
   dockZone.dataset.kind = target.kind
   dockZone.style.left = `${rect.x}px`
   dockZone.style.top = `${rect.y}px`
@@ -77,7 +91,7 @@ function carriesPaper(event: DragEvent): boolean {
 
 function targetUnder(event: DragEvent, frames: Record<string, Rect>): DockTarget | null {
   const box = pageArea.getBoundingClientRect()
-  return dockTarget(event.clientX - box.left, event.clientY - box.top, { width: box.width, height: box.height }, store.split, frames)
+  return dockTarget(event.clientX - box.left, event.clientY - box.top, { width: box.width, height: box.height }, store.split, frames, store.tall)
 }
 
 export function installDockDrop() {
@@ -116,11 +130,12 @@ export function installDockDrop() {
 }
 
 /** Where the page's zone stands now, and what it says — for a probe. */
-export function dockZoneShown(): { on: boolean; kind: string | null; words: string; rect: Rect | null } {
+export function dockZoneShown(): { on: boolean; kind: string | null; place: string | null; words: string; rect: Rect | null } {
   const on = dockZone.dataset.on === 'true'
   return {
     on,
     kind: on ? dockZone.dataset.kind ?? null : null,
+    place: on ? dockZone.dataset.place ?? null : null,
     words: on ? words.textContent ?? '' : '',
     rect: on ? { x: dockZone.offsetLeft, y: dockZone.offsetTop, width: dockZone.offsetWidth, height: dockZone.offsetHeight } : null,
   }

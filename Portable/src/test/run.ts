@@ -88,7 +88,9 @@ import { Library, RecordUnreadable, readJSON } from '../main/library.js'
 import { providerIcon, providerOf } from '../shared/cloudProvider.js'
 import { linesFromRuns, type RunBox } from '../shared/textLines.js'
 import { encodeSwiftJSON as encode } from '../shared/coding.js'
-import { dockTarget, splitDock, splitPapers, splitRemove, splitReplace, splitSwap, zoneAt, zoneRect, zoneSide } from '../shared/split.js'
+import { bandRange, stackedBands, standsTall } from '../shared/stackedBands.js'
+import { shelfFlow, type FlowItem } from '../shared/shelfFlow.js'
+import { dockTarget, halfRect, splitDock, splitPapers, splitRemove, splitReplace, splitSwap, zoneAt, zoneFrame, zonePlace, zoneRect, zoneSide } from '../shared/split.js'
 import { latexSuiteTests } from './latexSuite.js'
 
 let passed = 0
@@ -762,6 +764,111 @@ async function main() {
     assert.deepEqual(dockTarget(970, 700, size, four, quarters), { kind: 'open', pane: 'D' })
     assert.equal(zoneSide('bottomLeft'), 'left')
     assert.equal(zoneSide('topRight'), 'right')
+  })
+
+  // 1.1.3, the Mac's `DockZoneOverlay.zone(at:in:turned:)` and `half`: the same numbers.
+  await test('one reader: the middle of the top or the foot puts a paper above or below', () => {
+    const size = { width: 1000, height: 900 }
+    assert.equal(zoneAt(500, 100, size), 'topLeft', 'the top strip, 22% of the height')
+    assert.equal(zoneAt(500, 800, size), 'bottomLeft')
+    assert.equal(zoneAt(500, 250, size), null, 'past the strip: no zone')
+    assert.deepEqual(dockTarget(500, 100, size, null, {}), { kind: 'zone', zone: 'topLeft' })
+    assert.deepEqual(dockTarget(500, 450, size, null, {}), { kind: 'open', pane: null })
+    assert.deepEqual(halfRect(true, size), { x: 8, y: 8, width: 984, height: 438 })
+    assert.deepEqual(zoneFrame('bottomLeft', size, true), { x: 8, y: 454, width: 984, height: 438 }, 'alone: the whole width')
+    assert.deepEqual(zoneFrame('bottomLeft', size, false), zoneRect('bottomLeft', size), 'side by side: a quarter')
+    assert.equal(zonePlace('topLeft', true, false), 'above')
+    assert.equal(zonePlace('bottomLeft', true, false), 'below')
+    assert.equal(zonePlace('topLeft', false, false), 'left')
+    assert.equal(zonePlace('topRight', true, false), 'right')
+  })
+
+  await test('a tall window: the bands leave the paper the longest pane', () => {
+    const all = stackedBands({ sidebar: 166, panes: 348, inspector: 220 }, [22], 1800, 10)
+    assert.deepEqual(all.heights, { sidebar: 166, panes: 348, inspector: 220 })
+    assert.equal(all.room, 1800 - 40 - 22)
+    assert.ok(all.page > 348)
+    // Too little room: the bands give way together, the paper still the longest.
+    const short = stackedBands({ sidebar: 166, panes: 348, inspector: 220 }, [22], 900, 10)
+    const tallest = Math.max(...Object.values(short.heights))
+    assert.ok(short.page >= tallest && short.page >= 240, `page ${short.page} against ${tallest}`)
+    // A band that is not shown takes no room and no gap.
+    const two = stackedBands({ sidebar: 0, panes: 348, inspector: 0 }, [], 1000, 10)
+    assert.deepEqual(two.heights, { panes: 348 })
+    assert.equal(two.page, 1000 - 10 - 348)
+    // Dragged no taller than leaves the paper the longest.
+    const range = bandRange(all, 'panes')
+    assert.equal(range.least, 120)
+    assert.equal(range.most, Math.floor((all.room - 166 - 220) / 2))
+    assert.equal(standsTall(1000, 1030, false), false, 'a little give at square')
+    assert.equal(standsTall(1000, 1050, false), true)
+    assert.equal(standsTall(1000, 970, true), true)
+    assert.equal(standsTall(1000, 950, true), false)
+  })
+
+  await test('a tall window: shelves as tiles share the band, a tray holds the way down', () => {
+    const tiles = (count: number): FlowItem[] => Array.from({ length: count }, () => ({ kind: 'tile' as const }))
+    // Three tiles under one caption share the width, up to the widest a tile is.
+    const few = shelfFlow([{ kind: 'break', caption: true }, ...tiles(3)], 1048, 114, 150)
+    assert.deepEqual(few.frames[1], { x: 0, y: 20, width: 340, height: 94 })
+    assert.equal(few.frames[0]!.x, 3)
+    // Two captioned runs: more air before the second, and its caption over its first tile.
+    const runs = shelfFlow([{ kind: 'break', caption: true }, ...tiles(2), { kind: 'break', caption: true }, ...tiles(2)], 1048, 114, 80)
+    const third = runs.frames[4]!
+    assert.equal(third.x, 2 * (runs.frames[1]!.width + 6) + 20)
+    assert.equal(runs.frames[3]!.x, third.x + 3)
+    assert.ok(runs.width <= 1048 && runs.width > 1040, 'the tiles share the width, rounded down')
+    // Too many to share it: they keep the least width and run on to the right.
+    const many = shelfFlow(tiles(12), 600, 114, 150)
+    assert.equal(many.frames[0]!.width, 150)
+    assert.ok(many.width > 600)
+    // A taller band: two rows.
+    const tall = shelfFlow(tiles(4), 600, 300, 150)
+    assert.equal(tall.frames[1]!.x, 0)
+    assert.ok(tall.frames[1]!.y > 0)
+    // Inside a folder: the trail in a tray, each step after its arrow, the folders inside apart.
+    const inside = shelfFlow([{ kind: 'break', tray: true }, { kind: 'tile' }, { kind: 'tile', step: true }, { kind: 'break' }, ...tiles(3)], 1048, 114, 80)
+    const [tray, root, step, , first] = inside.frames
+    assert.equal(root!.x, 6)
+    assert.equal(step!.x, root!.x + root!.width + 16)
+    assert.equal(inside.steps.length, 1)
+    assert.equal(tray!.x, 0)
+    assert.equal(tray!.width, step!.x + step!.width + 6)
+    assert.ok(first!.x >= tray!.x + tray!.width + 20)
+    assert.equal(tray!.height, 114)
+  })
+
+  await test('a tall window reads the zones with the axes swapped', () => {
+    const size = { width: 900, height: 1000 }
+    assert.equal(zoneAt(450, 100, size, true), 'left', 'the top of the page is the first column')
+    assert.equal(zoneAt(450, 900, size, true), 'right')
+    assert.equal(zoneAt(100, 100, size, true), 'topLeft')
+    assert.equal(zoneAt(800, 100, size, true), 'bottomLeft', 'a column’s lower pane stands to the right')
+    assert.equal(zoneAt(100, 900, size, true), 'topRight')
+    assert.equal(zoneAt(800, 900, size, true), 'bottomRight')
+    assert.equal(zoneAt(100, 500, size, true), 'topLeft', 'the middle of the left edge: beside, on the left')
+    assert.equal(zoneAt(800, 500, size, true), 'bottomLeft')
+    assert.equal(zoneAt(450, 500, size, true), null)
+    assert.deepEqual(zoneRect('left', size, true), { x: 8, y: 8, width: 884, height: 488 }, 'the top half')
+    assert.deepEqual(zoneRect('right', size, true), { x: 8, y: 504, width: 884, height: 488 })
+    assert.deepEqual(zoneRect('bottomLeft', size, true), { x: 454, y: 8, width: 438, height: 488 }, 'the top row’s right quarter')
+    assert.deepEqual(halfRect(true, size, true), { x: 8, y: 8, width: 438, height: 984 }, 'alone: the left half, the whole height')
+    assert.deepEqual(zoneFrame('bottomLeft', size, true, true), { x: 454, y: 8, width: 438, height: 984 })
+    assert.equal(zonePlace('left', true, true), 'above')
+    assert.equal(zonePlace('right', false, true), 'below')
+    assert.equal(zonePlace('bottomRight', false, true), 'below')
+    assert.equal(zonePlace('topLeft', true, true), 'left')
+    assert.equal(zonePlace('bottomLeft', true, true), 'right')
+    assert.equal(zonePlace('bottomLeft', false, true), 'above', 'side by side, it is a quarter of the top row')
+    // Side by side: the strips that add a pane are along the top and the foot.
+    const two = { left: { top: 'A' }, right: { top: 'B' } }
+    const frames = { A: { x: 0, y: 0, width: 900, height: 495 }, B: { x: 0, y: 505, width: 900, height: 495 } }
+    assert.deepEqual(dockTarget(450, 50, size, two, frames, true), { kind: 'zone', zone: 'left' })
+    assert.deepEqual(dockTarget(850, 950, size, two, frames, true), { kind: 'zone', zone: 'bottomRight' })
+    assert.deepEqual(dockTarget(50, 400, size, two, frames, true), { kind: 'open', pane: 'A' }, 'the side edge is the pane there')
+    assert.deepEqual(dockTarget(450, 700, size, two, frames, true), { kind: 'open', pane: 'B' })
+    assert.deepEqual(dockTarget(450, 100, size, null, {}, true), { kind: 'zone', zone: 'left' })
+    assert.deepEqual(dockTarget(100, 500, size, null, {}, true), { kind: 'zone', zone: 'topLeft' })
   })
 
   await test('a pane’s paper replaced keeps its place; two panes dragged onto each other trade places', () => {

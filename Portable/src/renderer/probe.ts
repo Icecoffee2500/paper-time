@@ -381,6 +381,19 @@ export function installProbeSurface() {
         return { landed: true }
       },
       toggle: (pane: 'sidebar' | 'paperList' | 'reader' | 'inspector') => togglePane(pane),
+      /** A window that stands tall: whether it does, whether the panes stack, and each band's box. */
+      bands: () => ({
+        tall: store.tall,
+        stacked: shell.panes.dataset.stacked === 'true',
+        inspector: { shown: store.settings.panes.inspector, floating: store.inspectorPlace.floating },
+        pieces: [...shell.panes.children].map((node) => {
+          const box = node.getBoundingClientRect()
+          return `${node.className.split(' ').slice(0, 2).join('.')}${(node as HTMLElement).dataset.band ? `[${(node as HTMLElement).dataset.band}]` : ''} ${Math.round(box.top)}+${Math.round(box.height)} w${Math.round(box.width)}`
+        }),
+      }),
+      /** The sidebar across a band: its tabs, captions and tiles. */
+      shelves: () => shell.sidebar.across(),
+      shelfGroup: (group: Parameters<typeof shell.sidebar.setGroup>[0]) => shell.sidebar.setGroup(group),
       close: (index: number) => {
         const pane = store.row.panes[index]
         if (pane) closeContentPane(pane.id)

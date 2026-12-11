@@ -30,6 +30,7 @@ import { installPaneDrop, type PaneDrop, type PaneZone } from './ui/paneDrop.js'
 import { dismissToast, showMenu, toast, toastShows, type MenuEntry } from './ui/toolbar.js'
 import { icon } from './icons.js'
 import { L } from '../shared/lang.js'
+import { bandRange, stackedBands, standsTall, type Band, type StackedBands } from '../shared/stackedBands.js'
 
 /** A column's width as the settings keep it: `table` is the list's own width while it holds the table. */
 type Column = 'sidebar' | 'paperList' | 'inspector' | 'table'
@@ -82,6 +83,66 @@ function inspectorDocked(): boolean {
   return store.settings.panes.inspector && !store.inspectorPlace.floating && !store.focus.on
 }
 
+// MARK: - A window that stands tall (1.1.3)
+
+/**
+ * Whether the panes stack into bands: the window is taller than wide, the
+ * paper shows, and something else does too — the paper alone is the same
+ * either way (the Mac's `RootView.isStacked`).
+ */
+export function stackedNow(): boolean {
+  if (solo || !store.tall) return false
+  const row = laidOut()
+  if (!row.some((pane) => pane.content.kind === 'page')) return false
+  return row.length > 1 || (store.settings.panes.sidebar && !store.focus.on) || inspectorDocked()
+}
+
+/** The panes that share the band over the paper. */
+function bandPanes(): ContentPane[] {
+  return laidOut().filter((pane) => pane.content.kind !== 'page')
+}
+
+const BAND_KEY: Record<Band, 'bandSidebar' | 'bandPanes' | 'bandInspector'> = { sidebar: 'bandSidebar', panes: 'bandPanes', inspector: 'bandInspector' }
+
+/** The bands' heights as the window stands now. */
+function bandsNow(): StackedBands {
+  const columns = store.settings.columns
+  const height = (shell.panes.clientHeight || window.innerHeight) - MARGIN
+  return stackedBands({
+    sidebar: store.settings.panes.sidebar && !store.focus.on ? columns.bandSidebar : 0,
+    panes: bandPanes().length > 0 ? columns.bandPanes : 0,
+    inspector: inspectorDocked() ? columns.bandInspector : 0,
+  }, [plusShown() ? PLUS_WIDTH : 0], height, GAP)
+}
+
+/** The inspector as the window had it the other way up: a tall window's starts closed. */
+let otherWayInspector: InspectorShowing = { shown: false, floating: false }
+
+/**
+ * The window turned on its side, or back: each way keeps its own inspector,
+ * and a tall window's starts closed — the band it would take is the paper's,
+ * and its key brings it back (the Mac's `windowTurned`). Returns whether it
+ * turned.
+ */
+function syncTall(): boolean {
+  if (solo) return false
+  const tall = standsTall(window.innerWidth, window.innerHeight, store.tall)
+  if (tall === store.tall) return false
+  const here = inspectorShowing()
+  const wanted = otherWayInspector
+  otherWayInspector = here
+  store.tall = tall
+  store.inspectorPlace = { ...store.inspectorPlace, floating: wanted.floating }
+  store.settings.panes = { ...store.settings.panes, inspector: wanted.shown }
+  document.body.dataset.tall = String(tall)
+  return true
+}
+
+/** The inspector as the settings keep it: the wide window's, even while the window stands tall. */
+function wideInspector(): InspectorShowing {
+  return store.tall ? otherWayInspector : inspectorShowing()
+}
+
 /** The panes' own width, inside their margins. */
 function panesWidth(): number {
   const width = shell.panes.clientWidth || window.innerWidth
@@ -116,6 +177,8 @@ function tableShownNow(): number {
 
 /** A column's width as laid out: the table's as it is shown, the others' as kept. */
 function columnWidthNow(column: Column): number {
+  // Stacked, the page is in a band of its own: the table gives way to nothing.
+  if (column === 'table' && stackedNow()) return store.settings.columns.table
   return column === 'table' ? tableShownNow() : store.settings.columns[column]
 }
 
@@ -130,6 +193,15 @@ function paneWidthNow(pane: ContentPane): number {
  * the page keeping a reading width first.
  */
 function fittedWidths(): Map<string, number> {
+  if (stackedNow()) {
+    // The band over the paper: its panes share the window's whole width.
+    const band = bandPanes()
+    const flex = flexiblePane(band)
+    const fixed = band.filter((pane) => pane.id !== flex)
+    const room = panesWidth() - Math.max(band.length - 1, 0) * GAP - (flex ? PANE_MIN : 0)
+    const widths = fitWidths(fixed.map((pane) => ({ wanted: paneWidthNow(pane), least: pane.content.kind === 'list' ? 200 : PANE_MIN })), room)
+    return new Map(fixed.map((pane, index) => [pane.id, widths[index]]))
+  }
   const row = laidOut()
   const flex = flexiblePane(row)
   const fixed = row.filter((pane) => pane.id !== flex)
@@ -155,7 +227,7 @@ function fittedWidths(): Map<string, number> {
 export function fitListColumn() {
   if (solo) return
   for (const [id, width] of fittedWidths()) {
-    const node = shell.panes.querySelector<HTMLElement>(`:scope > [data-pane-id="${CSS.escape(id)}"]`)
+    const node = shell.panes.querySelector<HTMLElement>(`:scope > [data-pane-id="${CSS.escape(id)}"], :scope > .band-row > [data-pane-id="${CSS.escape(id)}"]`)
     if (!node || node.style.width === `${width}px`) continue
     node.style.flex = `0 0 ${width}px`
     node.style.width = `${width}px`
@@ -209,14 +281,32 @@ function labelPlus() {
 // MARK: - The inspector
 
 let inspectorFrame: InspectorFrame | null = null
+/** Where the card floats in a window that stands tall, once it has been moved there. */
+let tallFloat: InspectorPlace | null = null
+
+/** The tall window's card: where it was put, or first at the foot, centred, as wide as the window up to 900. */
+function tallPlace(): InspectorPlace {
+  if (tallFloat) return tallFloat
+  const area = shell.panes.getBoundingClientRect()
+  const width = Math.min(area.width - 32, 900)
+  const height = 236
+  return { floating: true, x: Math.round((area.width - width) / 2), y: Math.round(area.height - height - 24), width, height }
+}
 
 function frame(): InspectorFrame {
   inspectorFrame ??= buildInspectorFrame(shell.inspector.node, {
-    place: () => store.inspectorPlace,
+    // A tall window's card has a frame of its own, for this session: wide
+    // and low, at the foot, is not where a column's card was left.
+    place: () => (store.tall ? tallPlace() : store.inspectorPlace),
     moved: (place, done) => {
+      if (store.tall) {
+        tallFloat = place
+        return
+      }
       store.inspectorPlace = place
       if (done) savePanes()
     },
+    least: () => (store.tall ? { width: 640, height: 170 } : undefined),
     float: () => setInspectorFloating(true),
     dock: () => setInspectorFloating(false),
     close: () => hideInspector(),
@@ -316,6 +406,19 @@ export function layoutPanes() {
     delete shell.board.node.dataset.paneId
     delete shell.board.node.dataset.paneKind
   }
+  const stacked = stackedNow()
+  panes.dataset.stacked = String(stacked)
+  plusColumn.dataset.across = String(stacked)
+  // Across a band the sidebar's shelves stand as tiles and the inspector's
+  // form as columns; floating in a tall window the inspector lies wide too.
+  shell.sidebar.setAcross(stacked)
+  const floatsAcross = store.tall && store.inspectorPlace.floating && store.settings.panes.inspector && !store.focus.on
+  shell.inspector.setAcross(stacked && !floatsAcross ? inspectorDocked() : floatsAcross, !floatsAcross)
+  frame().setAcross(floatsAcross, shell.inspector.tabs)
+  if (stacked) {
+    layoutBands(wide)
+    return
+  }
   const row = laidOut()
   const widths = fittedWidths()
   for (const pane of row) {
@@ -386,6 +489,133 @@ export function layoutPanes() {
   keepPaneViews(new Set(store.row.panes.map((pane) => pane.id)))
 }
 
+/** The band the panes that are not the paper share, side by side. */
+const bandRow = el('div', { class: 'band-row' })
+
+/**
+ * The window standing tall: the library across the top, the other panes in a
+ * band under it, then the paper, the «+» as a row of its own, and the
+ * inspector at the foot — every band as wide as the window, the paper the
+ * longest (`shared/stackedBands.ts`).
+ */
+function layoutBands(wide: boolean) {
+  const panes = shell.panes
+  const bands = bandsNow()
+  const keys: string[] = []
+  const put = (key: string, node: HTMLElement, height: number | null) => {
+    node.style.width = ''
+    node.style.flex = height === null ? '1 1 0' : `0 0 ${height}px`
+    keys.push(key)
+    panes.append(node)
+  }
+  if (bands.heights.sidebar) {
+    put('sidebar', shell.sidebar.node, bands.heights.sidebar)
+    panes.append(rowDivider('sidebar', false))
+  }
+  const band = bandPanes()
+  clear(bandRow)
+  if (band.length > 0 && bands.heights.panes) {
+    const widths = fittedWidths()
+    band.forEach((pane, index) => {
+      const node = paneNode(pane, wide)
+      node.dataset.paneId = pane.id
+      node.dataset.paneKind = pane.content.kind
+      const width = widths.get(pane.id)
+      node.style.flex = width ? `0 0 ${width}px` : '1 1 0'
+      node.style.width = width ? `${width}px` : ''
+      keys.push(pane.id)
+      bandRow.append(node)
+      const next = band[index + 1]
+      if (!next) return
+      const target = (one: ContentPane): Column | { pane: string } => (one.content.kind === 'list' ? listColumn() : { pane: one.id })
+      if (width) bandRow.append(divider(target(pane), false))
+      else if (widths.get(next.id)) bandRow.append(divider(target(next), true))
+      else bandRow.append(el('div', { class: 'pane-gap' }))
+    })
+    put('band', bandRow, bands.heights.panes)
+    panes.append(rowDivider('panes', false))
+  }
+  const page = laidOut().find((pane) => pane.content.kind === 'page')
+  if (page) {
+    pageArea.dataset.paneId = page.id
+    pageArea.dataset.paneKind = 'page'
+    put(page.id, pageArea, null)
+  }
+  if (plusShown()) {
+    panes.append(el('div', { class: 'pane-gap' }))
+    put('plus', plusColumn, PLUS_WIDTH)
+  }
+  if (bands.heights.inspector) {
+    panes.append(rowDivider('inspector', true))
+    put('inspector', shell.inspector.node, bands.heights.inspector)
+  }
+  panes.dataset.single = String(store.row.panes.length <= 1)
+  panes.dataset.full = String(store.row.panes.length >= MAX_PANES)
+  for (const key of keys) {
+    const node = key === 'sidebar' ? shell.sidebar.node : key === 'inspector' ? shell.inspector.node : key === 'band' || key === 'plus' ? null
+      : panes.querySelector<HTMLElement>(`[data-pane-id="${CSS.escape(key)}"]`)
+    node?.classList.toggle('pane-arriving', !panesShown.has(key))
+  }
+  panesShown = new Set(keys)
+  if (store.settings.panes.inspector && store.inspectorPlace.floating && !store.focus.on) frame().show()
+  else inspectorFrame?.hide()
+  shell.inspector.refreshIfStale()
+  if (!wide) returnReaderPlaces()
+  if (boardPlaceNow() === 'list' && band.some((pane) => pane.content.kind === 'list')) shell.board.update()
+  keepPaneViews(new Set(store.row.panes.map((pane) => pane.id)))
+}
+
+/** The node a band is laid out with. */
+function bandNode(band: Band): HTMLElement {
+  return band === 'sidebar' ? shell.sidebar.node : band === 'inspector' ? shell.inspector.node : bandRow
+}
+
+/** The gap between two bands: dragging it makes the band it belongs to taller or shorter, the paper taking the rest. */
+function rowDivider(band: Band, inverted: boolean): HTMLElement {
+  const node = el('div', { class: 'divider divider-row', 'data-band': band })
+  on(node, 'pointerdown', (event: PointerEvent) => {
+    event.preventDefault()
+    node.setPointerCapture(event.pointerId)
+    node.classList.add('dragging')
+    const startY = event.clientY
+    const start = bandsNow()
+    const startHeight = start.heights[band] ?? 0
+    const range = bandRange(start, band)
+    let frameID = 0
+    const settle = () => {
+      frameID = 0
+      const now = bandsNow()
+      for (const key of ['sidebar', 'panes', 'inspector'] as const) {
+        const height = now.heights[key]
+        if (height) bandNode(key).style.flex = `0 0 ${height}px`
+      }
+      relayoutReaders()
+    }
+    const move = (moved: PointerEvent) => {
+      const travel = inverted ? startY - moved.clientY : moved.clientY - startY
+      store.settings.columns[BAND_KEY[band]] = Math.round(Math.min(Math.max(startHeight + travel, range.least), range.most))
+      if (!frameID) frameID = requestAnimationFrame(settle)
+    }
+    const up = () => {
+      if (frameID) cancelAnimationFrame(frameID)
+      settle()
+      node.classList.remove('dragging')
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      saveSettings({ columns: store.settings.columns })
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  })
+  // Twice: the height it started with.
+  on(node, 'dblclick', () => {
+    store.settings.columns[BAND_KEY[band]] = { sidebar: 166, panes: 348, inspector: 220 }[band]
+    saveSettings({ columns: store.settings.columns })
+    relayoutPanes()
+  })
+  return node
+}
+
 /** Where the board stood at the last layout. */
 let placeWas: 'wide' | 'list' | 'none' = 'none'
 
@@ -427,6 +657,15 @@ function shownWidth(target: Column | { pane: string }): number {
  * this column alone, so three wide columns left the page nothing.
  */
 export function widestColumn(target: Column | { pane: string }, windowWidth: number): number {
+  if (stackedNow()) {
+    const band = bandPanes()
+    const flexID = flexiblePane(band)
+    const ownID = typeof target === 'object' ? target.pane : band.find((pane) => pane.content.kind === 'list')?.id
+    let taken = Math.max(band.length - 1, 0) * GAP
+    for (const pane of band) if (pane.id !== ownID && pane.id !== flexID) taken += paneWidthNow(pane)
+    const most = windowWidth - 2 * MARGIN - taken - (flexID && flexID !== ownID ? PANE_MIN : 0)
+    return Math.max(typeof target === 'object' ? PANE_MIN : COLUMN_MIN[target as Column], most)
+  }
   const row = laidOut()
   const flex = flexiblePane(row)
   const own = typeof target === 'object' ? target.pane : target === 'paperList' || target === 'table' ? row.find((pane) => pane.content.kind === 'list')?.id : null
@@ -520,12 +759,15 @@ function syncSwitches() {
  */
 function savePanes() {
   if (solo) return
-  const resting = restingPanes(paneState())
+  // The inspector as it is in a wide window, even while the window stands
+  // tall: a tall window's is this session's.
+  const kept = wideInspector()
+  const resting = { ...restingPanes(paneState()), ...(store.tall ? { inspector: kept.shown } : {}) }
   if (flags.probe) {
     saveSettings({ panes: resting })
     return
   }
-  const text = writePanes(store.row, store.inspectorPlace)
+  const text = writePanes(store.row, { ...store.inspectorPlace, floating: kept.floating })
   store.settings.paneRow = text
   saveSettings({ panes: resting, paneRow: text }, { soon: true })
 }
@@ -573,6 +815,11 @@ export function restorePanes() {
     store.row = rowOf(panes)
   }
   syncSwitches()
+  // What was just read is the wide window's inspector: a window that opens
+  // standing tall starts with its own, closed.
+  store.tall = false
+  otherWayInspector = { shown: false, floating: false }
+  syncTall()
 }
 
 /** The pane that was the page until something was dropped in its middle: the next paper opens to its right. */
@@ -935,6 +1182,21 @@ export function installPanes() {
   setPaneChrome({ menu: showPaneMenu, close: closeContentPane })
   // The inspector's «띄우기» and × stand over its corner from the start.
   frame()
+  // The window turned on its side, or back.
+  window.addEventListener('resize', () => {
+    const turned = syncTall()
+    if (turned) {
+      relayoutPanes()
+      changed('tall')
+    } else if (stackedNow()) {
+      // The bands give way together as the window gets shorter.
+      const now = bandsNow()
+      for (const key of ['sidebar', 'panes', 'inspector'] as const) {
+        const height = now.heights[key]
+        if (height) bandNode(key).style.flex = `0 0 ${height}px`
+      }
+    }
+  })
   installPaneDrop(shell.panes, { drop: dropOnPane, besidePage: () => paneOf(store.row, 'page') !== null })
   // The pane a press lands in is the one in use: a paper chosen there opens beside it.
   on(shell.panes, 'pointerdown', (event: PointerEvent) => {

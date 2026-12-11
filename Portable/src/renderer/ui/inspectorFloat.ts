@@ -23,6 +23,8 @@ export interface InspectorFrameActions {
   close: () => void
   /** The panes' own box, which the panel is kept inside. */
   area: () => DOMRect
+  /** The least it is made: wider and lower when it lies across a tall window. */
+  least?: () => { width: number; height: number } | undefined
 }
 
 export interface InspectorFrame {
@@ -32,6 +34,8 @@ export interface InspectorFrame {
   hide: () => void
   /** The panel is up. */
   showing: () => boolean
+  /** In a window that stands tall the card lies wide, the four tabs in its head (1.1.3). */
+  setAcross: (across: boolean, tabs: HTMLElement) => void
 }
 
 export function buildInspectorFrame(inspector: HTMLElement, actions: InspectorFrameActions): InspectorFrame {
@@ -74,7 +78,7 @@ export function buildInspectorFrame(inspector: HTMLElement, actions: InspectorFr
   /** The frame kept inside the panes, and the panel put there. */
   function settle(place: InspectorPlace): InspectorPlace {
     const area = actions.area()
-    const placed = placeFloat(place, { width: area.width, height: area.height })
+    const placed = placeFloat(place, { width: area.width, height: area.height }, actions.least?.())
     layer.style.left = `${area.left + placed.x}px`
     layer.style.top = `${area.top + placed.y}px`
     layer.style.width = `${placed.width}px`
@@ -133,5 +137,18 @@ export function buildInspectorFrame(inspector: HTMLElement, actions: InspectorFr
     if (layer.isConnected) settle(actions.place())
   })
 
-  return { show, hide, showing: () => layer.isConnected }
+  function setAcross(across: boolean, tabs: HTMLElement) {
+    layer.dataset.across = String(across)
+    if (across) {
+      if (tabs.parentElement !== head) head.prepend(tabs)
+    } else if (tabs.parentElement === head) {
+      tabs.remove()
+    }
+  }
+  // The tabs are pressed, not dragged by.
+  on(head, 'pointerdown', (event: PointerEvent) => {
+    if ((event.target as Element).closest('.band-tabs')) event.stopImmediatePropagation()
+  }, { capture: true })
+
+  return { show, hide, showing: () => layer.isConnected, setAcross }
 }

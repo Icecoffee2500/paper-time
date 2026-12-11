@@ -274,7 +274,7 @@ export async function newCollection() {
 
 /** A tag of the reader's own: a name and a colour, into the library being
  *  looked at — the Mac's «New Tag…». */
-export async function newTag() {
+export async function newTag(wornBy?: string) {
   const swatches = { options: TAG_COLORS, colorOf: tagColor, chosen: 'blue' }
   const name = await askForName({
     title: L('새 태그', 'New Tag'),
@@ -283,7 +283,11 @@ export async function newTag() {
     swatches,
   })
   if (!name) return
-  await call('tags:add', { tag: { id: crypto.randomUUID().toUpperCase(), name, color: swatches.chosen }, root: importDestination() })
+  const id = crypto.randomUUID().toUpperCase()
+  await call('tags:add', { tag: { id, name, color: swatches.chosen }, root: importDestination() })
+  // Made from a paper's own form, the paper wears it at once (1.1.3).
+  const paper = wornBy ? store.papers.find((entry) => entry.id === wornBy) : undefined
+  if (paper && wornBy) await call('paper:meta', { id: wornBy, patch: { tagIDs: [...paper.meta.tagIDs, id] } })
   await reload()
 }
 

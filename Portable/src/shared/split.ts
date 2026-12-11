@@ -127,26 +127,43 @@ export function splitDock(arrangement: SplitArrangement, id: string, zone: DockZ
 export interface Size { width: number; height: number }
 export interface Rect { x: number; y: number; width: number; height: number }
 
+/** A point, a size or a rectangle with its axes swapped — the page area of a tall window read as a wide one, where the zones are worked out (the Mac's `DockZoneOverlay.swapped`). */
+function swappedSize(size: Size): Size { return { width: size.height, height: size.width } }
+function swappedRect(rect: Rect): Rect { return { x: rect.y, y: rect.x, width: rect.height, height: rect.width } }
+
 /**
  * The zone a point in the page area asks for: the outer 30% of the width on
- * either side, split into a top, a middle and a bottom third. The middle 40%
- * is no zone — a drop there does nothing, so a drag that wanders over the
- * page does not rearrange it.
+ * either side, split into a top, a middle and a bottom third; and in the
+ * middle, a strip along the top and one along the foot (22% of the height)
+ * — the paper above or below the one open, a column of two. The rest of the
+ * middle is no zone — a drop there does nothing, so a drag that wanders over
+ * the page does not rearrange it.
+ *
+ * `turned` is a window that stands tall (1.1.3, the Mac's
+ * `DockZoneOverlay.zone(at:in:turned:)`): the arrangement is drawn on its
+ * side — the left column is the top row — so the same computation is asked
+ * with the axes swapped.
  */
-export function zoneAt(x: number, y: number, size: Size): DockZone | null {
+export function zoneAt(x: number, y: number, size: Size, turned = false): DockZone | null {
+  if (turned) return zoneAt(y, x, swappedSize(size))
   if (!(size.width > 0) || !(size.height > 0)) return null
   const fx = x / size.width
   const fy = y / size.height
   const onLeft = fx < 0.3
   const onRight = fx > 0.7
-  if (!onLeft && !onRight) return null
+  if (!onLeft && !onRight) {
+    if (fy < 0.22) return 'topLeft'
+    if (fy > 0.78) return 'bottomLeft'
+    return null
+  }
   if (fy < 0.33) return onLeft ? 'topLeft' : 'topRight'
   if (fy > 0.67) return onLeft ? 'bottomLeft' : 'bottomRight'
   return onLeft ? 'left' : 'right'
 }
 
-/** Where the zone is drawn while a paper is dragged over it. */
-export function zoneRect(zone: DockZone, size: Size): Rect {
+/** Where the zone is drawn while a paper is dragged over it — turned with the window. */
+export function zoneRect(zone: DockZone, size: Size, turned = false): Rect {
+  if (turned) return swappedRect(zoneRect(zone, swappedSize(size)))
   const inset = 8
   const w = size.width
   const h = size.height
@@ -160,6 +177,47 @@ export function zoneRect(zone: DockZone, size: Size): Rect {
     case 'bottomLeft': return { x: inset, y: h / 2 + inset / 2, width: half, height: quarter }
     case 'bottomRight': return { x: w / 2 + inset / 2, y: h / 2 + inset / 2, width: half, height: quarter }
   }
+}
+
+/**
+ * A paper over the other, or under it, with one open: the half of the page,
+ * its whole width — the left or the right half, turned (the Mac's
+ * `DockZoneOverlay.half`).
+ */
+export function halfRect(above: boolean, size: Size, turned = false): Rect {
+  const inset = 8
+  const wide = turned ? swappedSize(size) : size
+  const rect = { x: inset, y: above ? inset : wide.height / 2 + inset / 2, width: wide.width - inset * 2, height: wide.height / 2 - inset * 1.5 }
+  return turned ? swappedRect(rect) : rect
+}
+
+/**
+ * Whether a zone, with one paper open (`alone`), makes a column of two: the
+ * paper dropped over or under the one shown, which is drawn as a half of the
+ * page rather than a quarter.
+ */
+export function zoneStacks(zone: DockZone, alone: boolean): boolean {
+  return alone && (zone === 'topLeft' || zone === 'bottomLeft')
+}
+
+/**
+ * Where on the page a zone puts the paper, as a person sees it — what its
+ * words say. In a wide window the first column is the left; turned, it is
+ * the top. A column of two beside one paper is above and below, and turned,
+ * left and right.
+ */
+export function zonePlace(zone: DockZone, alone: boolean, turned: boolean): 'left' | 'right' | 'above' | 'below' {
+  if (zoneStacks(zone, alone)) {
+    const first = zone === 'topLeft'
+    return turned ? (first ? 'left' : 'right') : (first ? 'above' : 'below')
+  }
+  const first = zoneSide(zone) === 'left'
+  return turned ? (first ? 'above' : 'below') : (first ? 'left' : 'right')
+}
+
+/** Where a zone is lit: `zoneRect`, or the half of the page when it stacks. */
+export function zoneFrame(zone: DockZone, size: Size, alone: boolean, turned = false): Rect {
+  return zoneStacks(zone, alone) ? halfRect(zone === 'topLeft', size, turned) : zoneRect(zone, size, turned)
 }
 
 /** A pane's paper replaced: the key `from` becomes `to`, in the same place. */
@@ -192,21 +250,23 @@ export type DockTarget = { kind: 'zone'; zone: DockZone } | { kind: 'open'; pane
 
 /**
  * One reader: the outer three tenths on either side make a new pane (a half,
- * or a quarter at the top or the bottom), the rest opens here, in place of
- * the paper shown. Side by side: a thin strip at either outer edge adds a
+ * or a quarter at the top or the bottom), the middle of the top or the foot
+ * puts it above or below, the rest opens here, in place of the paper shown.
+ * `turned` (a tall window) reads all of it with the axes swapped. Side by side: a thin strip at either outer edge adds a
  * pane while there are fewer than four, and anywhere else is the pane under
  * the pointer — its paper is replaced. In a gap between panes, the nearest.
  * `frames` are the side-by-side panes' boxes in the page's own coordinates.
  */
-export function dockTarget(x: number, y: number, size: Size, arrangement: SplitArrangement | null, frames: Record<string, Rect>): DockTarget | null {
+export function dockTarget(x: number, y: number, size: Size, arrangement: SplitArrangement | null, frames: Record<string, Rect>, turned = false): DockTarget | null {
   if (!(size.width > 0) || !(size.height > 0)) return null
   if (!arrangement) {
-    const zone = zoneAt(x, y, size)
+    const zone = zoneAt(x, y, size, turned)
     return zone ? { kind: 'zone', zone } : { kind: 'open', pane: null }
   }
   const keys = splitPapers(arrangement)
-  const fx = x / size.width
-  const fy = y / size.height
+  // Turned, the strips that add a pane are along the top and the foot.
+  const fx = turned ? y / size.height : x / size.width
+  const fy = turned ? x / size.width : y / size.height
   if (keys.length < 4 && (fx < 0.1 || fx > 0.9)) {
     const left = fx < 0.1
     if (fy < 0.33) return { kind: 'zone', zone: left ? 'topLeft' : 'topRight' }

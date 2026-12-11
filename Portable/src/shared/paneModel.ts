@@ -458,10 +458,10 @@ const FLOAT_INSET = 8
  * left beyond the edge of a window made smaller is a panel nobody can drag
  * back. Not placed yet, it stands at the right, under the panes' heads.
  */
-export function placeFloat(place: InspectorPlace, area: { width: number; height: number }): InspectorPlace {
+export function placeFloat(place: InspectorPlace, area: { width: number; height: number }, least: { width: number; height: number } = FLOAT_LEAST): InspectorPlace {
   const room = { width: Math.max(area.width - 2 * FLOAT_INSET, 1), height: Math.max(area.height - 2 * FLOAT_INSET, 1) }
-  const width = Math.min(Math.max(place.width, FLOAT_LEAST.width), room.width)
-  const height = Math.min(Math.max(place.height, FLOAT_LEAST.height), room.height)
+  const width = Math.min(Math.max(place.width, least.width), room.width)
+  const height = Math.min(Math.max(place.height, least.height), room.height)
   // Never placed (-1, -1): the top right. Anything else was put somewhere by hand.
   const placed = !(place.x === INSPECTOR_PLACE.x && place.y === INSPECTOR_PLACE.y)
   const x = placed ? place.x : area.width - width - FLOAT_INSET * 2

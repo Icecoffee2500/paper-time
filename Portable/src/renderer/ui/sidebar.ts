@@ -30,6 +30,38 @@ import { donut } from './planBoard.js'
 import { askNewProject } from '../projects.js'
 import { projectMenu } from './projects.js'
 import { daysLeft, ddayText } from '../../shared/project.js'
+import { shelfFlow, type FlowItem } from '../../shared/shelfFlow.js'
+import { buildBandTabs, type BandTab } from './bandTabs.js'
+
+/**
+ * The groups of shelves a band across a tall window chooses between: one at a
+ * time, so what is shown fits without a scroll (the Mac's `ShelfGroup`).
+ */
+export type ShelfGroup = 'library' | 'plans' | 'slipBox' | 'collections' | 'tags' | 'authors'
+const GROUPS: ShelfGroup[] = ['library', 'plans', 'slipBox', 'collections', 'tags', 'authors']
+
+function groupTab(group: ShelfGroup): BandTab<ShelfGroup> {
+  switch (group) {
+    case 'library': return { id: group, title: L('라이브러리', 'Library'), icon: 'books.vertical' }
+    case 'plans': return { id: group, title: L('계획', 'Plans'), icon: 'calendar' }
+    case 'slipBox': return { id: group, title: L('슬립박스', 'Slip-Box'), icon: 'tray.full' }
+    case 'collections': return { id: group, title: L('컬렉션', 'Collections'), icon: 'folder' }
+    case 'tags': return { id: group, title: L('태그', 'Tags'), icon: 'tag' }
+    case 'authors': return { id: group, title: L('저자', 'Authors'), icon: 'person.2' }
+  }
+}
+
+/** The group a shelf's tile stands in. */
+export function groupOfShelf(shelf: Shelf): ShelfGroup {
+  switch (shelf.kind) {
+    case 'week': case 'plan': return 'plans'
+    case 'notes': case 'knowledge': case 'projects': return 'slipBox'
+    case 'collection': return 'collections'
+    case 'tag': return 'tags'
+    case 'author': return 'authors'
+    default: return 'library'
+  }
+}
 
 /** «Make a Plan» on a collection, a tag or a folder: its papers, in the list's order. */
 function makePlanEntry(shelf: Shelf, name: string): MenuEntry {
@@ -92,6 +124,13 @@ interface RowSpec {
   noteDrop?: (noteID: string) => void
   /** A colour for the row's mark — a tag's own, drawn as the Mac's dot. */
   tint?: string
+  /** Across a band: the group its tile stands in. */
+  group?: ShelfGroup
+  /** Across a band: what comes before its tile — a caption over a new run of
+   *  tiles, the dashed tray that holds the way down to a folder, or only air. */
+  opens?: { caption?: string; tray?: boolean }
+  /** Across a band: a folder on the way down, after its arrow. */
+  step?: boolean
   /** The shelf's own colour when it is the one lit (`ScopeRow.symbolColor`):
    *  states take the system's colours for states, places the accent. */
   hue?: 'reading' | 'read' | 'favorites' | 'review'
@@ -101,7 +140,7 @@ interface RowSpec {
  *  list into a directory (`authorsSection`). */
 const AUTHORS_SHOWN = 10
 
-export function buildSidebar(actions: SidebarActions): { node: HTMLElement; update: () => void } {
+export function buildSidebar(actions: SidebarActions): { node: HTMLElement; update: () => void; setAcross: (across: boolean) => void; setGroup: (group: ShelfGroup) => void; across: () => unknown } {
   // On the ground, not a white card: the Mac's source list is part of the
   // window's background.
   const node = el('div', { class: 'panel sidebar-column' })
@@ -125,7 +164,49 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
     }
   })()
 
+  /** Whether the shelves stand across a band of a window that stands tall (1.1.3). */
+  let across = false
+  /** The group in front across a band: the lit shelf's, until another is chosen. */
+  let group: ShelfGroup = groupOfShelf(store.shelf)
+  let groupShelf: Shelf = store.shelf
+
   function specs(): RowSpec[] {
+    const rows = listSpecs()
+    if (!across) return rows
+    // Across a band every row is a tile of its group: the section names and
+    // the air between runs become captions and wider gaps.
+    let now: ShelfGroup = 'library'
+    let opens: RowSpec['opens'] | undefined
+    const inFolder = store.shelf.kind === 'folder'
+    const tiles: RowSpec[] = []
+    for (const row of rows) {
+      const key = row.key
+      if (key === 'search') opens = { caption: L('찾기', 'Search') }
+      else if (key === 'sec:libraries') { now = 'library'; opens = inFolder ? { tray: true } : { caption: L('라이브러리', 'Libraries') } }
+      else if (key === 'kind:paper') opens = { caption: L('종류', 'Kind') }
+      else if (key === 'status:unread') opens = { caption: L('읽기', 'Reading') }
+      else if (key === 'favorites') opens = { caption: L('모아 보기', 'Gathered') }
+      else if (key === 'sec:plans') { now = 'plans'; opens = undefined }
+      else if (key === 'sec:slipbox') { now = 'slipBox'; opens = { caption: L('노트', 'Notes') } }
+      else if (key === 'projects') opens = { caption: L('프로젝트', 'Projects') }
+      else if (key === 'sec:collections') { now = 'collections'; opens = undefined }
+      else if (key === 'sec:tags') { now = 'tags'; opens = undefined }
+      else if (key === 'sec:authors') { now = 'authors'; opens = undefined }
+      if (row.kind === 'section' || row.kind === 'hint') continue
+      // Inside a folder the band is the way down to it and what is one step
+      // further, and nothing else: the kinds and the reading shelves beside a
+      // row of folders were one run of tiles nobody could tell apart. They
+      // are back the moment you step out — the lit tile is the way out.
+      if (inFolder && now === 'library' && !key.startsWith('folder:') && key !== 'search') continue
+      // The folders inside, apart from the way down to them.
+      if (row.step === false) { opens = {}; }
+      tiles.push({ ...row, group: now, opens, indent: undefined, step: row.step === true })
+      opens = undefined
+    }
+    return tiles
+  }
+
+  function listSpecs(): RowSpec[] {
     const papers = store.papers.filter((entry) => !entry.meta.parentID)
     const counts = shelfCounts(papers)
     const rows: RowSpec[] = []
@@ -202,10 +283,13 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
           count: directCount(path),
           indent: step + 1,
           title: path,
+          step: true,
         })
       }
-      for (const node of subfolders(open)) {
+      for (const [at, node] of subfolders(open).entries()) {
         rows.push({
+          // The first of the folders inside: across a band they stand apart from the way down.
+          ...(at === 0 ? { step: false } : {}),
           key: `folder:${node.path}`,
           kind: 'row',
           shelf: { kind: 'folder', root: node.path },
@@ -427,7 +511,7 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
       // The names that keep coming back, most papers first; the rest one
       // press away.
       const shown = showsAllAuthors ? authors : authors.slice(0, AUTHORS_SHOWN)
-      for (const author of authorsAreShown ? shown : []) {
+      for (const author of across ? authors : authorsAreShown ? shown : []) {
         rows.push({
           key: `author:${author.key}`,
           kind: 'row',
@@ -437,7 +521,7 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
           count: author.count,
         })
       }
-      if (authorsAreShown && authors.length > AUTHORS_SHOWN) {
+      if (!across && authorsAreShown && authors.length > AUTHORS_SHOWN) {
         rows.push({
           key: `authors:${showsAllAuthors ? 'fewer' : 'all'}`,
           kind: 'button',
@@ -528,6 +612,12 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
       on(cross, 'keydown', (event: KeyboardEvent) => event.stopPropagation())
       row.append(cross)
       row.classList.add('dismissable')
+    }
+    if (across && spec.donut !== undefined) {
+      // How far along a plan is, as a line across its tile.
+      const bar = el('span', { class: 'tile-bar', 'aria-hidden': 'true' }, [el('span', { class: 'tile-bar-fill' })])
+      ;(bar.firstElementChild as HTMLElement).style.width = `${Math.round(Math.min(Math.max(spec.donut, 0), 1) * 100)}%`
+      row.append(bar)
     }
     if (spec.title) row.title = spec.title
     if (spec.indent) row.style.paddingLeft = `${8 + spec.indent * 11}px`
@@ -638,13 +728,118 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
 
   /** What has to be redrawn rather than merely re-labelled. */
   function shape(spec: RowSpec): string {
-    return `${spec.kind}|${spec.key}|${spec.icon ?? ''}|${spec.label}|${spec.detail ?? ''}|${spec.chip ? 1 : 0}|${spec.menu ? spec.menu.length : 0}|${spec.indent ?? 0}|${spec.fold ? (spec.fold.open ? 'v' : '>') : ''}|${spec.drop ? 1 : 0}|${spec.noteDrop ? 1 : 0}|${spec.tint ?? ''}|${spec.countText !== undefined ? 'p' : ''}|${spec.badge !== undefined ? 'b' : ''}`
+    return `${across ? `${spec.group}|${spec.opens ? `${spec.opens.caption ?? ''}${spec.opens.tray ? '[' : ''}/` : ''}${spec.step ? '>' : ''}|` : ''}${spec.kind}|${spec.key}|${spec.icon ?? ''}|${spec.label}|${spec.detail ?? ''}|${spec.chip ? 1 : 0}|${spec.menu ? spec.menu.length : 0}|${spec.indent ?? 0}|${spec.fold ? (spec.fold.open ? 'v' : '>') : ''}|${spec.drop ? 1 : 0}|${spec.noteDrop ? 1 : 0}|${spec.tint ?? ''}|${spec.countText !== undefined ? 'p' : ''}|${spec.badge !== undefined ? 'b' : ''}`
   }
 
   let drawnSpecs: RowSpec[] = []
   let drawnNodes: HTMLElement[] = []
 
+  // ---- across a band: the groups as tabs, the group in front's shelves as tiles
+  const tabs = buildBandTabs<ShelfGroup>((chosen) => {
+    group = chosen
+    update()
+  }, { label: L('옆 목록의 묶음', 'Shelf groups') })
+  const flow = el('div', { class: 'shelf-flow' })
+  const scroll = el('div', { class: 'shelf-scroll' }, [flow])
+  /** The tiles shown now, with what stands before each. */
+  let tiles: { spec: RowSpec; node: HTMLElement }[] = []
+
+  function shownGroups(): ShelfGroup[] {
+    return GROUPS.filter((one) => one !== 'authors' || authorCounts().length > 0)
+  }
+
+  /** The tiles of the group in front, placed: each a block sharing the band's width. */
+  function layoutTiles() {
+    if (!across) return
+    const items: FlowItem[] = []
+    const owners: ({ caption: string } | { tray: true } | { tile: HTMLElement } | null)[] = []
+    for (const { spec, node: tile } of tiles) {
+      if (spec.opens) {
+        items.push({ kind: 'break', caption: Boolean(spec.opens.caption), tray: spec.opens.tray })
+        owners.push(spec.opens.tray ? { tray: true } : spec.opens.caption ? { caption: spec.opens.caption } : null)
+      }
+      items.push({ kind: 'tile', step: spec.step })
+      owners.push({ tile })
+    }
+    const placed = shelfFlow(items, scroll.clientWidth, scroll.clientHeight, group === 'library' ? 80 : 150)
+    for (const old of flow.querySelectorAll('.shelf-caption, .shelf-tray, .shelf-step')) old.remove()
+    const put = (node: HTMLElement, frame: { x: number; y: number; width: number; height: number }) => {
+      Object.assign(node.style, { left: `${frame.x}px`, top: `${frame.y}px`, width: `${frame.width}px`, height: `${frame.height}px` })
+    }
+    placed.frames.forEach((frame, at) => {
+      const owner = owners[at]
+      if (!frame || !owner) return
+      if ('tile' in owner) return put(owner.tile, frame)
+      const extra = 'tray' in owner ? el('div', { class: 'shelf-tray', 'aria-hidden': 'true' }) : el('div', { class: 'shelf-caption', text: owner.caption })
+      put(extra, frame)
+      if ('caption' in owner) extra.style.width = ''
+      flow.prepend(extra)
+    })
+    for (const frame of placed.steps) {
+      const arrow = el('div', { class: 'shelf-step', 'aria-hidden': 'true' })
+      const glyph = iconNode('chevron.right')
+      if (glyph) arrow.append(glyph)
+      put(arrow, frame)
+      flow.append(arrow)
+    }
+    flow.style.width = `${Math.max(placed.width, 0)}px`
+    placeLit(false)
+  }
+
+  function updateAcross() {
+    // The group of the shelf being shown is the one in front; choosing
+    // another group stays until the shelf moves.
+    if (!same(groupShelf, store.shelf)) {
+      groupShelf = store.shelf
+      group = groupOfShelf(store.shelf)
+    }
+    const groups = shownGroups()
+    if (!groups.includes(group)) group = 'library'
+    tabs.update(groups.map(groupTab), group)
+    const wanted = specs().filter((spec) => spec.group === group)
+    const sameShape = wanted.length === drawnSpecs.length && wanted.every((spec, at) => shape(spec) === shape(drawnSpecs[at]))
+    if (!sameShape || tiles.length !== wanted.length) {
+      drawnNodes = wanted.map(build)
+      drawnSpecs = wanted
+      tiles = wanted.map((spec, at) => ({ spec, node: drawnNodes[at] }))
+      flow.replaceChildren(lit, ...drawnNodes)
+      for (const { spec, node: tile } of tiles) {
+        tile.classList.add('shelf-tile')
+        tile.style.paddingLeft = ''
+        if (spec.kind === 'button') tile.classList.add('shelf-tile-add')
+      }
+      scroll.scrollLeft = 0
+      layoutTiles()
+      return
+    }
+    refresh(wanted)
+    drawnSpecs = wanted
+    tiles = wanted.map((spec, at) => ({ spec, node: drawnNodes[at] }))
+    placeLit(true)
+  }
+
+  function setAcross(next: boolean) {
+    if (next === across) return
+    across = next
+    node.dataset.across = String(across)
+    drawnSpecs = []
+    drawnNodes = []
+    tiles = []
+    if (across) {
+      groupShelf = store.shelf
+      group = groupOfShelf(store.shelf)
+      body.remove()
+      node.append(tabs.node, scroll)
+    } else {
+      tabs.node.remove()
+      scroll.remove()
+      node.append(body)
+    }
+    update()
+  }
+
   function update() {
+    if (across) return updateAcross()
     const wanted = specs()
     // The list is the same list nearly every time it is asked for: choosing a
     // paper does not change a single row of it, and moving to another shelf
@@ -661,6 +856,13 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
       placeLit(false)
       return
     }
+    refresh(wanted)
+    drawnSpecs = wanted
+    placeLit(true)
+  }
+
+  /** The counts, the progress and which row is chosen, on rows already drawn. */
+  function refresh(wanted: RowSpec[]) {
     for (const [at, spec] of wanted.entries()) {
       const node = drawnNodes[at]
       if (spec.kind === 'section' || spec.kind === 'hint') continue
@@ -679,14 +881,14 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
         const ring = node.querySelector('.row-donut')
         const drawn = spec.donut === undefined ? '' : donut(spec.donut)
         if (ring && ring.innerHTML !== drawn) ring.innerHTML = drawn
+        const fill = node.querySelector<HTMLElement>('.tile-bar-fill')
+        if (fill && spec.donut !== undefined) fill.style.width = `${Math.round(Math.min(Math.max(spec.donut, 0), 1) * 100)}%`
       }
       if (spec.shelf) {
         const selected = String(same(store.shelf, spec.shelf))
         if (node.getAttribute('aria-selected') !== selected) node.setAttribute('aria-selected', selected)
       }
     }
-    drawnSpecs = wanted
-    placeLit(true)
   }
 
   /** The lit shape under the chosen row, in the shelf's colour. */
@@ -701,9 +903,9 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
     lit.classList.toggle('still', !travel || lit.dataset.on !== 'true')
     lit.dataset.on = 'true'
     lit.dataset.hue = drawnSpecs[at].hue ?? ''
-    lit.style.transform = `translateY(${row.offsetTop}px)`
+    lit.style.transform = across ? `translate(${row.offsetLeft}px, ${row.offsetTop}px)` : `translateY(${row.offsetTop}px)`
     lit.style.height = `${row.offsetHeight}px`
-    lit.style.left = `${row.offsetLeft}px`
+    lit.style.left = across ? '0' : `${row.offsetLeft}px`
     lit.style.width = `${row.offsetWidth}px`
   }
 
@@ -713,6 +915,7 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
    * tells one term from another, which an ellipsis at the end cut off.
    */
   function fitChips() {
+    if (across) return
     for (const chip of body.querySelectorAll<HTMLElement>('.folder-name[data-full]')) {
       const full = chip.dataset.full ?? ''
       chip.textContent = full
@@ -740,12 +943,34 @@ export function buildSidebar(actions: SidebarActions): { node: HTMLElement; upda
 
   // The column changes width by hand; the chips and the lit shape follow.
   new ResizeObserver(() => {
+    if (across) return layoutTiles()
     fitChips()
     placeLit(false)
   }).observe(node)
 
   update()
-  return { node, update }
+  return {
+    node,
+    update,
+    setAcross,
+    /** A probe's group, kept nowhere. */
+    setGroup: (next: ShelfGroup) => {
+      group = next
+      update()
+    },
+    /** What the band shows — for a probe. */
+    across: () => ({
+      across,
+      group,
+      tabs: [...tabs.node.querySelectorAll('.band-tab')].map((tab) => `${tab.getAttribute('aria-selected') === 'true' ? '● ' : ''}${tab.textContent}`),
+      captions: [...flow.querySelectorAll('.shelf-caption')].map((one) => one.textContent),
+      tray: flow.querySelector('.shelf-tray') !== null,
+      steps: flow.querySelectorAll('.shelf-step').length,
+      tiles: tiles.map(({ spec, node: tile }) => ({ key: spec.key, label: spec.label, x: tile.offsetLeft, y: tile.offsetTop, w: tile.offsetWidth, h: tile.offsetHeight, lit: tile.getAttribute('aria-selected') === 'true' })),
+      width: flow.offsetWidth,
+      room: scroll.clientWidth,
+    }),
+  }
 }
 
 export function basename(p: string): string {

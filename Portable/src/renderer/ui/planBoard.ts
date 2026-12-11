@@ -13,6 +13,8 @@
  */
 import { centreRow, pendingReveal } from './revealRow.js'
 import { clear, el, on } from '../dom.js'
+import { call, flags } from '../bridge.js'
+import { saveSettings } from '../settingsController.js'
 import { iconNode, type IconName } from '../icons.js'
 import {
   attachmentsOf, changed, folderLabel, folderOf, kindsOnShelf, notesForPaper, paper, planByID, planPapers, plansOf, readingShelf, shelfPapers, store, tableKind, tagByID, type Paper, type Shelf,
@@ -125,8 +127,115 @@ export function materialsOf(entry: Paper): Material[] {
 interface Column {
   id: ColumnID
   label: () => string
+  /** The width the column starts at, and goes back to on a double click. */
   width: number
   cell: (entry: Paper) => Node
+}
+
+// MARK: - Column widths
+
+/**
+ * The widths the columns were dragged to, for every board — a column is as
+ * wide on a plan as on a shelf (the Mac's `BoardWidths`). Only the columns
+ * that left their own width are here. Kept between launches under
+ * `boardColumnWidths`, as JSON; a probe reads none and keeps none.
+ */
+const WIDTH_LEAST = 28
+const WIDTH_MOST = 480
+let boardWidths: Partial<Record<ColumnID, number>> = {}
+let widthsAsked = false
+/** Every board standing, to follow a width as it changes. */
+const widthFollowers = new Set<() => void>()
+
+const widthOf = (column: Column): number => boardWidths[column.id] ?? column.width
+
+/** What the settings hold, kept to real columns and real widths. */
+export function boardWidthsFrom(raw: unknown): Partial<Record<ColumnID, number>> {
+  const out: Partial<Record<ColumnID, number>> = {}
+  if (typeof raw !== 'string' || !raw) return out
+  try {
+    const read = JSON.parse(raw) as unknown
+    if (!read || typeof read !== 'object' || Array.isArray(read)) return out
+    for (const [id, value] of Object.entries(read)) {
+      if (!(id in COLUMNS) || typeof value !== 'number' || !Number.isFinite(value)) continue
+      const width = Math.min(Math.max(Math.round(value), WIDTH_LEAST), WIDTH_MOST)
+      if (width !== COLUMNS[id as ColumnID].width) out[id as ColumnID] = width
+    }
+  } catch {
+    // A file somebody edited by hand: the columns' own widths.
+  }
+  return out
+}
+
+/** Reads the widths once, when the first board is built. */
+function askWidths() {
+  if (widthsAsked) return
+  widthsAsked = true
+  if (flags.probe) return
+  void call('settings:get').then((saved) => {
+    const read = boardWidthsFrom((saved as { boardColumnWidths?: unknown }).boardColumnWidths)
+    if (Object.keys(read).length === 0) return
+    // A column dragged before the answer came keeps the hand's width.
+    boardWidths = { ...read, ...boardWidths }
+    followWidths()
+  }).catch(() => {})
+}
+
+function followWidths() {
+  for (const follow of widthFollowers) follow()
+}
+
+/** Sets a column's width while its edge is dragged; `storeWidths` writes it down. */
+function setWidth(column: Column, width: number) {
+  const next = Math.min(Math.max(Math.round(width), WIDTH_LEAST), WIDTH_MOST)
+  if (next === column.width) delete boardWidths[column.id]
+  else boardWidths[column.id] = next
+}
+
+function storeWidths() {
+  if (flags.probe) return
+  const text = Object.keys(boardWidths).length > 0 ? JSON.stringify(boardWidths) : null
+  // The window's own settings type is the keys it reads at launch; this one
+  // is read here, when the first board is built.
+  saveSettings({ boardColumnWidths: text } as unknown as Parameters<typeof saveSettings>[0])
+}
+
+/** One column back to its own width, or all of them. */
+function resetWidths(column?: Column) {
+  if (column) delete boardWidths[column.id]
+  else boardWidths = {}
+  followWidths()
+  storeWidths()
+}
+
+/** The track's columns and width, and where each edge stands in it. */
+function trackLayout(columns: Column[]): { template: string; content: number; edges: number[] } {
+  const widths = columns.map(widthOf)
+  let x = 0
+  const edges = widths.map((one, index) => {
+    x += one
+    // In the gap after the column; the last one has no gap, and stands inside its end.
+    const at = index === widths.length - 1 ? x - 10 : x
+    x += 10
+    return at
+  })
+  const content = widths.reduce((sum, one) => sum + one, 0) + 10 * Math.max(0, widths.length - 1)
+  return { template: widths.map((one) => `${one}px`).join(' '), content, edges }
+}
+
+/** The edge of a column in the header: dragged, it makes the column wider
+ *  or narrower; a double click puts it back (the Mac's `BoardColumnEdge`). */
+function edgeNode(column: Column, left: number): HTMLElement {
+  const tip = L('끌어서 열 너비를 바꿔요 — 두 번 누르면 처음 너비로', 'Drag to resize the column — double-click to restore its width')
+  return el('span', {
+    class: 'pb-edge',
+    role: 'separator',
+    'aria-orientation': 'vertical',
+    'aria-label': L('열 너비', 'Column Width'),
+    'data-col': column.id,
+    title: tip,
+    style: `left:${left}px`,
+  })
 }
 
 /** «Kumar 외», for the authors column. */
@@ -244,13 +353,13 @@ function columnsFor(): Column[] {
  * the viewport begins is the board's (`--pb-title-col`, `--pb-cols-col`), so
  * a resize moves no row's markup.
  */
-function columnsCell(columns: Column[], cells: Node[]): HTMLElement {
-  const widths = columns.map((one) => one.width)
-  const content = widths.reduce((sum, one) => sum + one, 0) + 10 * Math.max(0, widths.length - 1)
+function columnsCell(columns: Column[], cells: Node[], resizable = false): HTMLElement {
+  const layout = trackLayout(columns)
   const track = el('div', {
     class: 'pb-track',
-    style: `grid-template-columns:${widths.map((one) => `${one}px`).join(' ')};width:${content}px`,
+    style: `grid-template-columns:${layout.template};width:${layout.content}px`,
   }, cells)
+  if (resizable) track.append(...columns.map((one, index) => edgeNode(one, layout.edges[index])))
   return el('div', { class: 'pb-cols' }, [track])
 }
 
@@ -392,13 +501,32 @@ export function buildPlanBoard(actions: PlanBoardActions, scope?: BoardScope): P
   function applyGeometry() {
     const width = measured?.isConnected ? measured.clientWidth : node.clientWidth
     if (width <= 0) return
-    const next = boardGeometry(width, drawnColumns.map((one) => one.width))
+    const next = boardGeometry(width, drawnColumns.map(widthOf))
     geometry = next
     slideX = clampSlide(slideX, next.limit)
     node.style.setProperty('--pb-title-col', next.slides ? `${next.title}px` : 'minmax(0, 1fr)')
     node.style.setProperty('--pb-cols-col', next.slides ? 'minmax(0, 1fr)' : `${next.content}px`)
     showSlide()
   }
+
+  /**
+   * A column's width changed: every track on this board takes the new
+   * columns and the header's edges move with them — no row is built again.
+   */
+  function followWidth() {
+    if (!node.isConnected || drawnColumns.length === 0) return
+    const layout = trackLayout(drawnColumns)
+    for (const track of node.querySelectorAll<HTMLElement>('.pb-track')) {
+      track.style.gridTemplateColumns = layout.template
+      track.style.width = `${layout.content}px`
+    }
+    drawnColumns.forEach((one, index) => {
+      for (const edge of node.querySelectorAll<HTMLElement>(`.pb-edge[data-col="${one.id}"]`)) edge.style.left = `${layout.edges[index]}px`
+    })
+    applyGeometry()
+  }
+  widthFollowers.add(followWidth)
+  askWidths()
 
   /** Where the columns stand now, and which chevrons and fades go with it. */
   function showSlide() {
@@ -569,7 +697,7 @@ export function buildPlanBoard(actions: PlanBoardActions, scope?: BoardScope): P
     })
     const more = L('다른 열 보기 — 트랙패드로 옆으로 밀어도 돼요', 'More columns — or swipe sideways on the trackpad')
     row.append(el('div', { class: 'pb-hcols' }, [
-      columnsCell(columns, labels),
+      columnsCell(columns, labels, true),
       el('button', { class: 'pb-slide left', 'data-act': 'slide', 'data-dir': '-1', title: more, 'aria-label': more }, [glyph('chevron.left')]),
       el('button', { class: 'pb-slide right', 'data-act': 'slide', 'data-dir': '1', title: more, 'aria-label': more }, [glyph('chevron.right')]),
     ]))
@@ -1045,8 +1173,59 @@ export function buildPlanBoard(actions: PlanBoardActions, scope?: BoardScope): P
     update()
   }
 
+  // A column's edge in the header, dragged: the width follows the pointer
+  // once a frame, and is written down when the hand lets go.
+  let resizing: { column: Column; pointer: number; from: number; x: number; moved: boolean; edge: HTMLElement } | null = null
+  let resizeFrame = 0
+  const endResize = (event: PointerEvent, keep: boolean) => {
+    if (!resizing || event.pointerId !== resizing.pointer) return
+    const ended = resizing
+    resizing = null
+    cancelAnimationFrame(resizeFrame)
+    resizeFrame = 0
+    ended.edge.classList.remove('dragging')
+    if (ended.edge.hasPointerCapture(event.pointerId)) ended.edge.releasePointerCapture(event.pointerId)
+    if (!ended.moved) return
+    // A drag the system took away puts the column back where it started.
+    if (!keep) setWidth(ended.column, ended.from)
+    followWidths()
+    if (keep) storeWidths()
+  }
+  on(node, 'pointerdown', (event: PointerEvent) => {
+    const edge = (event.target as Element).closest<HTMLElement>('.pb-edge')
+    if (!edge || event.button !== 0) return
+    const column = drawnColumns.find((one) => one.id === edge.dataset.col)
+    if (!column) return
+    event.preventDefault()
+    event.stopPropagation()
+    edge.setPointerCapture(event.pointerId)
+    edge.classList.add('dragging')
+    resizing = { column, pointer: event.pointerId, from: widthOf(column), x: event.clientX, moved: false, edge }
+  })
+  on(node, 'pointermove', (event: PointerEvent) => {
+    if (!resizing || event.pointerId !== resizing.pointer) return
+    const by = event.clientX - resizing.x
+    if (!resizing.moved && Math.abs(by) < 1) return
+    resizing.moved = true
+    setWidth(resizing.column, resizing.from + by)
+    if (!resizeFrame) {
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0
+        followWidths()
+      })
+    }
+  })
+  on(node, 'pointerup', (event: PointerEvent) => endResize(event, true))
+  on(node, 'pointercancel', (event: PointerEvent) => endResize(event, false))
+
   on(node, 'dblclick', (event: MouseEvent) => {
     const target = (event.target as Element)
+    const edge = target.closest<HTMLElement>('.pb-edge')
+    if (edge) {
+      const column = drawnColumns.find((one) => one.id === edge.dataset.col)
+      if (column) resetWidths(column)
+      return
+    }
     if (target.closest('button, input')) return
     const id = idOf(target.closest('.pb-row, .pb-pill'))
     if (id) open(id)
@@ -1199,7 +1378,7 @@ export function buildPlanBoard(actions: PlanBoardActions, scope?: BoardScope): P
     const context = boardContext()
     const shown = prefs().columns[context]
     const kind = tableKind()
-    return ALL_COLUMNS.map((id) => ({
+    const entries: MenuEntry[] = ALL_COLUMNS.map((id) => ({
       label: columnLabel(COLUMNS[id], kind),
       checked: shown.includes(id),
       action: () => {
@@ -1210,6 +1389,11 @@ export function buildPlanBoard(actions: PlanBoardActions, scope?: BoardScope): P
         update()
       },
     }))
+    entries.push(
+      { separator: true },
+      { label: L('열 너비 되돌리기', 'Restore Column Widths'), disabled: Object.keys(boardWidths).length === 0, action: () => resetWidths() },
+    )
+    return entries
   }
 
   function sectionMenu(planID: string, sectionID: string): MenuEntry[] {
@@ -1284,7 +1468,15 @@ export function buildPlanBoard(actions: PlanBoardActions, scope?: BoardScope): P
     if (centreRow(scroll, row)) revealed = ask.serial
   }
 
-  return { node, update, mark, dispose: () => resizes?.disconnect() }
+  return {
+    node,
+    update,
+    mark,
+    dispose: () => {
+      resizes?.disconnect()
+      widthFollowers.delete(followWidth)
+    },
+  }
 }
 
 function weekdayShort(weekday: number): string {

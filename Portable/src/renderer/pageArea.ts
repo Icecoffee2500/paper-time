@@ -22,6 +22,7 @@ import {
   setFocusedReaderState,
   isSlipBoxShelf,
   store,
+  subscribe,
   type Paper,
 } from './state.js'
 import { paperOfPane } from '../shared/split.js'
@@ -68,6 +69,27 @@ const emptyReader = el('div', { class: 'panel reader-panel' }, [
   ]),
 ])
 pageArea.append(emptyReader, dockZone, pageCorner)
+
+/**
+ * A window that stands tall turns papers side by side on their side (1.1.3,
+ * the Mac's `SplitReaderView.turned`): the left column is the top row, and a
+ * column's two panes stand left and right. The arrangement is the same —
+ * only `data-turned` on the page area changes, and the style sheet flips the
+ * two flex directions — so the readers are moved, not built again, and
+ * nothing is lost when the window turns back. Each reader is then fitted to
+ * the box it has now, where it was reading.
+ */
+function turnWithWindow() {
+  const turned = String(store.tall)
+  if (pageArea.dataset.turned === turned) return false
+  pageArea.dataset.turned = turned
+  return true
+}
+turnWithWindow()
+subscribe((keys) => {
+  if (!keys.has('tall') || !turnWithWindow()) return
+  if (store.split) relayoutReaders()
+})
 
 /**
  * The readers, by pane key (`paperOfPane` for the paper): the one reader's

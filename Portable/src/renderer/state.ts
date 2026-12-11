@@ -251,6 +251,13 @@ export interface Store {
   inspectorPlace: InspectorPlace
   /** The pane pressed last — where a paper chosen in it opens beside. */
   activePane: string | null
+  /**
+   * Whether the window stands taller than it is wide (1.1.3, the Mac's
+   * `windowStandsTall`): the panes stack into bands, papers side by side
+   * stand above and below. Set by `layout.ts` as the window is resized, with
+   * a little give either way; `'tall'` is announced when it turns.
+   */
+  tall: boolean
   sketch: {
     tool: SketchTool
     /** The shape tool last used — the one the rack's shapes button shows. */
@@ -316,7 +323,7 @@ export const store: Store = {
   settings: {
     libraryRoot: null,
     panes: { sidebar: true, paperList: true, reader: true, inspector: true },
-    columns: { sidebar: 232, paperList: 320, inspector: 360, table: 620 },
+    columns: { sidebar: 232, paperList: 320, inspector: 360, table: 620, bandSidebar: 166, bandPanes: 348, bandInspector: 220 },
     inspectorTab: 'details',
     sort: { field: 'added', ascending: false },
     appearance: 'system',
@@ -357,6 +364,7 @@ export const store: Store = {
   row: defaultRow(),
   inspectorPlace: { ...INSPECTOR_PLACE },
   activePane: null,
+  tall: false,
   sketch: { tool: 'select', lastShape: 'rectangle', lastInk: 'pen', style: new SketchStyle(), presets: defaultInkPresets(), selection: null },
 }
 
@@ -373,11 +381,12 @@ export const store: Store = {
  * - `searchResults`: the list's passages for the search shelf arrived.
  * - `projects`: a project was made, changed or taken away (1.1).
  * - `panes`: the row of panes changed — one opened, closed, moved or showing something else.
+ * - `tall`: the window turned — taller than wide, or back (`store.tall`).
  */
 export type Change =
   | 'papers' | 'shelf' | 'selection' | 'reader' | 'history'
   | 'inspector' | 'marks' | 'notes' | 'slipBox' | 'sketch' | 'settings' | 'searchResults'
-  | 'projects' | 'panes'
+  | 'projects' | 'panes' | 'tall'
 
 type Listener = (changed: Set<Change>) => void
 const listeners = new Set<Listener>()

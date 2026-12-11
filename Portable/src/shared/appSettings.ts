@@ -17,7 +17,13 @@ export interface Settings {
   /** `table`: the list column's width while it holds the table, which wants
    *  more room than a list of titles — kept apart so the notes keep theirs
    *  (the Mac's `tableColumnWidth`). */
-  columns: { sidebar: number; paperList: number; inspector: number; table: number }
+  columns: {
+    sidebar: number; paperList: number; inspector: number; table: number
+    /** The bands' heights in a window that stands tall (1.1.3, the Mac's
+     *  `stackedSidebarHeight` and its two fellows) — kept apart from the
+     *  widths: a column 360 wide and a band 360 tall are not the same wish. */
+    bandSidebar: number; bandPanes: number; bandInspector: number
+  }
   inspectorTab: 'details' | 'marks' | 'note' | 'tools'
   sort: { field: 'title' | 'author' | 'year' | 'added' | 'opened'; ascending: boolean }
   /** 'system' follows the desktop; the other two are the reader's choice. */
@@ -70,6 +76,10 @@ export interface Settings {
    *  calendar), the table's columns and sort, the plan's grouping, and the
    *  last «Spread Evenly» (`renderer/plans.ts`). */
   planBoard: string | null
+  /** The widths the board's columns were dragged to, by column, as JSON —
+   *  one map for every table (`renderer/ui/planBoard.ts`, the Mac's
+   *  `boardColumnWidths`). A probe neither reads nor writes it. */
+  boardColumnWidths: string | null
   /** How the slip-box's lists are ordered: `edited`, `created` or `title`
    *  (`shared/noteAreas.ts`, the Mac's `slipBoxNoteOrder`). */
   slipBoxNoteOrder: string
@@ -90,7 +100,7 @@ export const DEFAULTS: Settings = {
   recentLibraries: [],
   window: { width: 1440, height: 900 },
   panes: { sidebar: true, paperList: true, reader: true, inspector: true },
-  columns: { sidebar: 232, paperList: 320, inspector: 360, table: 620 },
+  columns: { sidebar: 232, paperList: 320, inspector: 360, table: 620, bandSidebar: 166, bandPanes: 348, bandInspector: 220 },
   inspectorTab: 'details',
   sort: { field: 'added', ascending: false },
   appearance: 'system',
@@ -116,6 +126,7 @@ export const DEFAULTS: Settings = {
   checkForUpdates: true,
   skippedUpdateVersion: null,
   planBoard: null,
+  boardColumnWidths: null,
   slipBoxNoteOrder: 'edited',
   literatureNoteKind: '',
   paneRow: null,

@@ -37,7 +37,7 @@ import { entryFor } from '../../shared/bibtex.js'
 import { makeKey } from '../../shared/citationKey.js'
 import { suggestedParent } from '../../shared/attachmentSearch.js'
 import { cslFullTitle, type CSLItem } from '../../shared/model.js'
-import { DOCK_ZONES, type DockZone } from '../../shared/split.js'
+import type { DockZone } from '../../shared/split.js'
 import { addToPlan, newPlan, reloadPlans } from '../plans.js'
 import { addToProject } from '../projects.js'
 
@@ -354,22 +354,34 @@ export async function trashPaper(id: string) {
   reconcileReaders()
 }
 
-const ZONE_LABELS = (): Record<DockZone, string> => ({
-  left: L('왼쪽에', 'Left Half'),
-  right: L('오른쪽에', 'Right Half'),
-  topLeft: L('왼쪽 위에', 'Top Left'),
-  topRight: L('오른쪽 위에', 'Top Right'),
-  bottomLeft: L('왼쪽 아래에', 'Bottom Left'),
-  bottomRight: L('오른쪽 아래에', 'Bottom Right'),
-})
-
-const ZONE_ICONS: Record<DockZone, string> = {
-  left: 'rectangle.lefthalf.inset.filled',
-  right: 'rectangle.righthalf.inset.filled',
-  topLeft: 'rectangle.inset.topleft.filled',
-  topRight: 'rectangle.inset.topright.filled',
-  bottomLeft: 'rectangle.inset.bottomleft.filled',
-  bottomRight: 'rectangle.inset.bottomright.filled',
+/**
+ * «나란히 열기»'s choices, as the Mac's `PaperMenu` has them. The same zones
+ * in a window that stands tall are drawn turned on their side (`store.tall`):
+ * the left column is the top row, and a column's lower pane stands to the
+ * right — so the names follow the window. With one paper open, a column of
+ * two is one over the other: above and below, beside left and right,
+ * whichever way the window stands.
+ */
+function dockEntries(id: string): MenuEntry[] {
+  const tall = store.tall
+  const alone = !store.split
+  const one = (zone: DockZone, label: string, icon: string): MenuEntry => ({ label, icon, action: () => dockPaper(id, zone) })
+  const leftHalf = (zone: DockZone) => one(zone, L('왼쪽에', 'Left Half'), 'rectangle.lefthalf.inset.filled')
+  const rightHalf = (zone: DockZone) => one(zone, L('오른쪽에', 'Right Half'), 'rectangle.righthalf.inset.filled')
+  const topHalf = (zone: DockZone) => one(zone, L('위에', 'Top Half'), 'rectangle.tophalf.inset.filled')
+  const bottomHalf = (zone: DockZone) => one(zone, L('아래에', 'Bottom Half'), 'rectangle.bottomhalf.inset.filled')
+  const halves = tall
+    ? [topHalf('left'), bottomHalf('right'), ...(alone ? [leftHalf('topLeft'), rightHalf('bottomLeft')] : [])]
+    : [leftHalf('left'), rightHalf('right'), ...(alone ? [topHalf('topLeft'), bottomHalf('bottomLeft')] : [])]
+  if (alone) return halves
+  return [
+    ...halves,
+    { separator: true },
+    one('topLeft', L('왼쪽 위에', 'Top Left'), 'rectangle.inset.topleft.filled'),
+    one(tall ? 'bottomLeft' : 'topRight', L('오른쪽 위에', 'Top Right'), 'rectangle.inset.topright.filled'),
+    one(tall ? 'topRight' : 'bottomLeft', L('왼쪽 아래에', 'Bottom Left'), 'rectangle.inset.bottomleft.filled'),
+    one('bottomRight', L('오른쪽 아래에', 'Bottom Right'), 'rectangle.inset.bottomright.filled'),
+  ]
 }
 
 /** The Mac's status button: the kind first — a handful of wrongly answered
@@ -423,17 +435,13 @@ export function paperMenu(id: string, anchor: Element) {
 export function paperMenuEntries(id: string, options: { open?: () => void } = {}): MenuEntry[] {
   const entry = findPaper(id)
   if (!entry) return []
-  const labels = ZONE_LABELS()
   return [
     { label: L('열기', 'Open'), icon: 'book', action: options.open ?? (() => void showPaper(id)) },
     // Beside the paper already open: a half, or a quarter, of the page.
     {
       label: L('나란히 열기', 'Open Side by Side'),
       icon: 'rectangle.split.2x1',
-      children: DOCK_ZONES.flatMap((zone, index) => [
-        ...(index === 2 ? [{ separator: true }] : []),
-        { label: labels[zone], icon: ZONE_ICONS[zone], action: () => dockPaper(id, zone) },
-      ]),
+      children: dockEntries(id),
     },
     ...(isOpenPaper(id)
       ? [

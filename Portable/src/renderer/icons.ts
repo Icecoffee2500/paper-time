@@ -54,6 +54,8 @@ const SHAPES = {
     <circle cx="8" cy="8" r="6.2"/>
     <path d="M4.8 6h6.4M5.9 8.2h4.2M7 10.4h2"/>`,
   plus: `<path d="M8 3.2v9.6M3.2 8h9.6"/>`,
+  'books.vertical': `<rect x="2.6" y="3" width="2.8" height="10" rx="0.8"/><rect x="6.6" y="3" width="2.8" height="10" rx="0.8"/><path d="m11 4.2 1.9-.5 2.1 8.6-1.9.5z"/>`,
+  'person.2': `<circle cx="6" cy="5.6" r="2.2"/><path d="M1.8 13c.3-2.4 2-3.7 4.2-3.7s3.9 1.3 4.2 3.7"/><path d="M10.6 3.6a2.1 2.1 0 0 1 0 4M12 9.6c1.3.5 2.1 1.6 2.3 3.2"/>`,
   ellipsis: `
     <circle cx="3.4" cy="8" r="1.05" fill="currentColor" stroke="none"/>
     <circle cx="8" cy="8" r="1.05" fill="currentColor" stroke="none"/>
@@ -353,6 +355,12 @@ const SHAPES = {
   'rectangle.righthalf.inset.filled': `
     <rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.8"/>
     <rect x="8.3" y="4.7" width="4.4" height="6.6" rx="0.8" fill="currentColor" stroke="none"/>`,
+  'rectangle.tophalf.inset.filled': `
+    <rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.8"/>
+    <rect x="3.3" y="4.7" width="9.4" height="2.8" rx="0.8" fill="currentColor" stroke="none"/>`,
+  'rectangle.bottomhalf.inset.filled': `
+    <rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.8"/>
+    <rect x="3.3" y="8.5" width="9.4" height="2.8" rx="0.8" fill="currentColor" stroke="none"/>`,
   'rectangle.inset.topleft.filled': `
     <rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.8"/>
     <rect x="3.3" y="4.7" width="4.4" height="2.8" rx="0.8" fill="currentColor" stroke="none"/>`,

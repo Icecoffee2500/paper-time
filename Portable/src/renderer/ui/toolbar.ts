@@ -178,7 +178,8 @@ export function buildToolbar(actions: ToolbarActions): { node: HTMLElement; upda
     }
     // Only with a paper to be about, as on the Mac: with nothing chosen the
     // four names point at nothing.
-    tabs.style.display = store.settings.panes.inspector && store.selectedID ? '' : 'none'
+    // In a window that stands tall the tabs are in the inspector's own head (1.1.3).
+    tabs.style.display = store.settings.panes.inspector && store.selectedID && !store.tall ? '' : 'none'
     // The maximise button changes shape when the window is already maximised,
     // the way both desktops draw it.
     const maximise = windowButtons.children[1]

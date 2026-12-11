@@ -24,10 +24,21 @@ import { cssColor, type Mark } from '../../shared/marks.js'
 import type { MenuEntry } from './toolbar.js'
 import { tagColor } from './paperList.js'
 import { planSections } from './planInspector.js'
+import { buildBandTabs } from './bandTabs.js'
+
+/** The Info tab's groups across a band: one at a time, chosen on the rail (the Mac's `InfoGroup`). */
+type InfoGroup = 'overview' | 'details' | 'reading' | 'file'
+let infoGroup: InfoGroup = 'overview'
+/** Whether the inspector lies across — a band of a window that stands tall, or floating in one. */
+let acrossNow = false
 
 export interface InspectorActions {
   editMeta: (id: string, patch: Record<string, unknown>) => void
   editState: (id: string, patch: Record<string, unknown>) => void
+  /** «New Tag» in the form: made, and worn by this paper. */
+  newTag: (id: string) => void
+  /** One of the four tabs chosen in the band's head. */
+  setTab: (tab: 'details' | 'marks' | 'note' | 'tools') => void
   reveal: (id: string) => void
   /** Renames the file on disk. Answers with what went wrong, or nothing. */
   rename: (id: string, name: string) => Promise<string | null>
@@ -81,6 +92,12 @@ export interface InspectorPanel {
   refreshIfStale: () => void
   /** How many times it has been drawn (a probe's question). */
   drawnCount: () => number
+  /** Across a band of a window that stands tall (1.1.3): `head` is whether the tabs stand in its own head (docked) or are lent out (floating). */
+  setAcross: (across: boolean, head?: boolean) => void
+  /** The four tabs, for the head of the floating card in a tall window. */
+  tabs: HTMLElement
+  /** The Info tab's group in front — a probe's. */
+  setGroup: (group: string) => void
 }
 
 export function buildInspector(actions: InspectorActions): InspectorPanel {
@@ -103,7 +120,35 @@ export function buildInspector(actions: InspectorActions): InspectorPanel {
     if (store.settings.inspectorTab === 'tools' && node.isConnected && !document.querySelector('.menu')) update()
   })
 
+  // Across a band: the four tabs in the band's head, where the toolbar's
+  // segmented control is too far away to be this band's.
+  const tabs = buildBandTabs<'details' | 'marks' | 'note' | 'tools'>((tab) => actions.setTab(tab), { label: L('정보 패널에 보일 것', 'What the inspector shows') })
+  const head = el('div', { class: 'insp-band-head' }, [tabs.node])
+  const drawTabs = () => tabs.update([
+    { id: 'details', title: 'Info', icon: 'info.circle' },
+    { id: 'marks', title: 'Marks', icon: 'highlighter' },
+    { id: 'note', title: 'Notes', icon: 'square.and.pencil' },
+    { id: 'tools', title: 'Tools', icon: 'paintbrush' },
+  ], store.settings.inspectorTab)
+
+  function setAcross(across: boolean, ownHead = true) {
+    const changedShape = across !== acrossNow || (across && ownHead) !== head.isConnected || (across && !ownHead && tabs.node.parentElement === head)
+    acrossNow = across
+    node.dataset.across = String(across)
+    if (across && ownHead) {
+      if (tabs.node.parentElement !== head) head.prepend(tabs.node)
+      if (head.parentElement !== node) node.prepend(head)
+    } else {
+      head.remove()
+    }
+    if (changedShape) {
+      shownPaperID = null
+      update()
+    }
+  }
+
   function update() {
+    drawTabs()
     // A memo half typed is written before the form it is in goes.
     if (shownPaperID !== store.selectedID) flushInspector()
     // Not drawn while it cannot be seen — closed, or out of focus mode's way:
@@ -200,7 +245,13 @@ export function buildInspector(actions: InspectorActions): InspectorPanel {
   }
 
   update()
-  return { node, update, focusNote, insertIntoNote, showMark, refreshIfStale: () => { if (stale && node.isConnected) update() }, drawnCount: () => drawn }
+  return { node, update, focusNote, insertIntoNote, showMark, refreshIfStale: () => { if (stale && node.isConnected) update() }, drawnCount: () => drawn, setAcross, tabs: tabs.node,
+    setGroup: (group: string) => {
+      infoGroup = group as InfoGroup
+      shownPaperID = null
+      update()
+    },
+  }
 }
 
 function field(label: string, value: Node | string): HTMLElement {
@@ -254,10 +305,12 @@ export function flushInspector() {
 function draftText(paper: Paper, label: string, key: string, dirtied: () => void, options: { multiline?: boolean; placeholder?: string } = {}): HTMLElement {
   const csl = draftFor(paper)
   const input = options.multiline
-    ? (el('textarea', { rows: '2', class: 'grow' }) as HTMLTextAreaElement)
+    ? (el('textarea', { rows: acrossNow ? '1' : '2', class: 'grow' }) as HTMLTextAreaElement)
     : (el('input', { type: 'text' }) as HTMLInputElement)
   input.value = typeof csl[key] === 'string' ? csl[key] as string : ''
   if (options.placeholder) input.placeholder = options.placeholder
+  // Across a band a field at rest is its words; one with none says so.
+  else if (acrossNow) input.placeholder = '—'
   on(input, 'input', () => {
     if (input.value) csl[key] = input.value
     else delete csl[key]
@@ -279,6 +332,7 @@ function draftYear(paper: Paper, dirtied: () => void): HTMLElement {
   const csl = draftFor(paper)
   const input = el('input', { type: 'text', inputmode: 'numeric' }) as HTMLInputElement
   const issued = csl.issued as { 'date-parts'?: number[][] } | undefined
+  if (acrossNow) input.placeholder = '—'
   input.value = issued?.['date-parts']?.[0]?.[0] ? String(issued['date-parts'][0][0]) : (paper.meta.year ? String(paper.meta.year) : '')
   on(input, 'input', () => {
     const digits = input.value.replace(/\D/g, '')
@@ -546,7 +600,17 @@ function sourceName(source: string | undefined): string {
 /** What the file says about its own history, asked once per paper shown. */
 const provenanceAsked = new Map<string, string>()
 
-function details(body: HTMLElement, paper: Paper, actions: InspectorActions, redraw: () => void) {
+function details(root: HTMLElement, paper: Paper, actions: InspectorActions, redraw: () => void) {
+  // Down a column, one form; across a band, the form in four groups — one
+  // in front, chosen on the rail at its left (the Mac's `acrossBody`).
+  const across = acrossNow
+  const groups: Record<InfoGroup, HTMLElement> = {
+    overview: el('div', { class: 'insp-group' }), details: el('div', { class: 'insp-group' }),
+    reading: el('div', { class: 'insp-group' }), file: el('div', { class: 'insp-group' }),
+  }
+  const saveSlot = el('div', { class: 'insp-rail-save' })
+  let body: HTMLElement = across ? groups.overview : root
+  const into = (group: InfoGroup) => { if (across) body = groups[group] }
   const meta = paper.meta
   const kind = meta.shelfKind
   const isPaper = kind === 'paper'
@@ -592,6 +656,7 @@ function details(body: HTMLElement, paper: Paper, actions: InspectorActions, red
   if (candidates) body.append(candidates)
   body.append(...supplements(paper, actions))
 
+  into('details')
   const text = (label: string, key: string, options?: { multiline?: boolean; placeholder?: string }) =>
     draftText(paper, label, key, dirtied, options)
   const title = text(L('제목', 'Title'), 'title', { multiline: true, placeholder: meta.displayTitle })
@@ -646,9 +711,11 @@ function details(body: HTMLElement, paper: Paper, actions: InspectorActions, red
     paste: actions.paste,
     openAuthor: actions.openAuthor,
   }))
-  body.append(section(null, el('div', { class: 'insp-save' }, [revert, el('span', { class: 'fb-spacer' }), save])))
+  if (across) saveSlot.append(revert, save)
+  else body.append(section(null, el('div', { class: 'insp-save' }, [revert, el('span', { class: 'fb-spacer' }), save])))
   dirtied()
 
+  into('reading')
   // Reading: straight through to the record, as the Mac's section is — a
   // change made in the list shows here at once.
   const status = el('select', { class: 'field-select' }) as HTMLSelectElement
@@ -695,8 +762,8 @@ function details(body: HTMLElement, paper: Paper, actions: InspectorActions, red
   // filled, and a press puts one on or takes it off (the Mac's `tagsRow`).
   const tagLine = el('div', { class: 'insp-tags' })
   if (store.tags.length === 0) {
-    tagLine.append(el('span', { class: 'insp-hint', text: L('옆 목록의 «새 태그…»로 태그를 만들어요.', 'Make a tag with New Tag… in the sidebar.') }))
-  } else {
+  }
+  {
     for (const tag of store.tags) {
       const worn = paper.meta.tagIDs.includes(tag.id)
       const chip = el('button', { type: 'button', class: 'paper-tag insp-tag', text: tag.name, 'aria-pressed': String(worn) })
@@ -707,14 +774,24 @@ function details(body: HTMLElement, paper: Paper, actions: InspectorActions, red
       tagLine.append(chip)
     }
   }
+  // A tag made here, where it is wanted — and worn at once (1.1.3: «태그는 왜
+  // 여기서 추가할 수가 없지?»).
+  const fresh = el('button', { type: 'button', class: 'insp-tag-new', title: L('새 태그 만들기', 'Make a New Tag') }, [
+    el('span', { html: icon('plus') }), el('span', { text: L('새 태그', 'New Tag') }),
+  ])
+  on(fresh, 'click', () => actions.newTag(paper.id))
+  tagLine.append(fresh)
   body.append(section(L('읽기', 'Reading'),
     el('div', { class: 'insp-line' }, [el('span', { text: L('상태', 'Status') }), status]),
     el('label', { class: 'insp-line' }, [el('span', { text: L('즐겨찾기', 'Favorite') }), favourite]),
     el('div', { class: 'insp-line' }, [el('span', { text: L('별점', 'Rating') }), stars]),
     el('div', { class: 'insp-line insp-line-stacked' }, [el('span', { text: L('태그', 'Tags') }), tagLine]),
-    note,
+    ...(across ? [] : [note]),
   ))
+  // Across a band the memo has a column of its own beside the rest.
+  if (across) body.append(section(L('메모', 'Note'), note))
 
+  into('file')
   if (kind !== 'document') {
     const ids = (meta.raw.identifiers ?? {}) as Record<string, string | undefined>
     const rows = [
@@ -763,6 +840,32 @@ function details(body: HTMLElement, paper: Paper, actions: InspectorActions, red
     el('div', { text: L(`출처: ${sourceName(provenance.source)}`, `Source: ${sourceName(provenance.source)}`) }),
     ...(when ? [el('div', { text: L(`${when}에 가져옴`, `Fetched ${when}`) })] : []),
   ]))
+  if (!across) return
+  const dirty = isDirty(paper)
+  saveSlot.hidden = !dirty
+  const names: [InfoGroup, string, string][] = [
+    ['overview', L('개요', 'Overview'), 'doc.text'],
+    ['details', kind === 'paper' ? L('서지 정보', 'Details') : kind === 'book' ? L('책 정보', 'Details') : L('문서 정보', 'Details'), 'book'],
+    ['reading', L('읽기', 'Reading'), 'circle.lefthalf.filled'],
+    ['file', L('파일', 'File'), 'doc'],
+  ]
+  const rail = el('div', { class: 'insp-rail', role: 'tablist', 'aria-orientation': 'vertical' })
+  for (const [group, title, glyph] of names) {
+    const row = el('button', { class: 'insp-rail-row', role: 'tab', 'aria-selected': String(group === infoGroup), 'data-group': group }, [
+      el('span', { class: 'insp-rail-icon', html: icon(glyph as Parameters<typeof icon>[0]) }), el('span', { text: title }),
+    ])
+    on(row, 'click', () => {
+      if (infoGroup === group) return
+      infoGroup = group
+      redraw()
+    })
+    rail.append(row)
+  }
+  rail.append(el('span', { class: 'fb-spacer' }), saveSlot)
+  // Save and Revert come to the rail's foot as the draft first differs.
+  for (const field of Object.values(groups)) on(field, 'input', () => { saveSlot.hidden = !isDirty(paper) })
+  const content = el('div', { class: 'insp-band-content', 'data-group': infoGroup }, [groups[infoGroup]])
+  root.append(el('div', { class: 'insp-band' }, [rail, content]))
 }
 
 /**
