@@ -4,12 +4,12 @@
     <title>Paper Time</title>
     <link>https://github.com/Icecoffee2500/paper-time/releases</link>
     <item>
-      <title>Paper Time 1.1.2</title>
-      <pubDate>Thu, 26 Nov 2026 11:34:45 +0000</pubDate>
-      <sparkle:version>1.1.2</sparkle:version>
-      <sparkle:shortVersionString>1.1.2</sparkle:shortVersionString>
+      <title>Paper Time 1.1.3</title>
+      <pubDate>Fri, 11 Dec 2026 11:28:27 +0000</pubDate>
+      <sparkle:version>1.1.3</sparkle:version>
+      <sparkle:shortVersionString>1.1.3</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://github.com/Icecoffee2500/paper-time/releases/download/1.1.2/Paper.Time.1.1.2.dmg" length="90340228" type="application/octet-stream" sparkle:edSignature="mH/Cpn5Sa8Hsr6TbVl50luBZyao6Vsa1LVhIYI+YUUYf2tazGxPflRql3lX5lN8Y06kP92oNygFJBeThgsESCA=="/>
+      <enclosure url="https://github.com/Icecoffee2500/paper-time/releases/download/1.1.3/Paper.Time.1.1.3.dmg" length="90710610" type="application/octet-stream" sparkle:edSignature="fS6+wF3Ewy5MUU7TeJ44jXBePExFWi5lw4R2jkOxxfLM+UY40pvdnFDX4+EJBHIVAgic2EE8oh04LfXKUg8rCA=="/>
     </item>
   </channel>
 </rss>
